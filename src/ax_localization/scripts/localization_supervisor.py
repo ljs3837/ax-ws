@@ -28,7 +28,9 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from queue import Empty as QueueEmpty, Full, Queue
 import sys
+from threading import Event, Thread
 import time
 import uuid
 
@@ -90,7 +92,10 @@ class LocalizationSupervisor(Node):
             from localization_anomaly import DiagnosticForest
 
             try:
-                self.anomaly_model = DiagnosticForest(model_file)
+                model = DiagnosticForest(model_file)
+                if model.robot_id and model.robot_id != self.robot_id:
+                    raise ValueError(f"진단 모델 대상 {model.robot_id}, 이 노드 대상 {self.robot_id}")
+                self.anomaly_model = model
             except (OSError, ValueError, KeyError, TypeError) as error:
                 self.get_logger().warning(f"위치 진단 모델 비활성: {error}")
         self.config_source = config_file or "기본값(localization_health.py DEFAULTS)"
@@ -147,7 +152,7 @@ class LocalizationSupervisor(Node):
         # 진단 기록은 선택 기능이다. 열지 못하면 오류만 남기고 판정·발행은 그대로 한다.
         if diagnostics:
             try:
-                self.diagnostics = open_diagnostics(diagnostics)
+                self.diagnostics = DiagnosticJournal(open_diagnostics(diagnostics), self.get_logger().error)
             except OSError as error:
                 self.get_logger().error(f"진단 기록 파일을 열지 못해 진단만 끔: {diagnostics} ({error})")
 
@@ -208,7 +213,15 @@ class LocalizationSupervisor(Node):
         digest = hashlib.sha256()
         digest.update(f"{info.resolution}:{info.width}:{info.height}:{info.origin.position.x}:"
                       f"{info.origin.position.y}".encode())
-        digest.update(bytes(bytearray(int(value) & 0xFF for value in message.data)))
+        try:
+            digest.update(memoryview(message.data).cast('B'))
+        except TypeError:
+            digest.update(bytes(int(value) & 0xFF for value in message.data))
+        rotation = info.origin.orientation
+        yaw = yaw_from_quaternion(rotation.x, rotation.y, rotation.z, rotation.w)
+        z = info.origin.position.z
+        if yaw or z or message.header.frame_id not in ("", "map"):
+            digest.update(f"\nframe={message.header.frame_id}:z={z}:yaw={yaw}".encode())
         new_id = digest.hexdigest()[:16]
 
         if self.map_id is not None and new_id != self.map_id:
@@ -454,6 +467,7 @@ class LocalizationSupervisor(Node):
         record = self.tracker.record
         entry = {
             "kind": kind, "sim": now, "mono": time.monotonic(), "wall_utc": time.time(),
+            "robot_id": self.robot_id,
             "session": self.session, "revision": self.revision, "clock_valid": self.clock_valid,
             "state": lh.STATE_NAMES[health.state], "valid": health.valid, "reason": health.reason,
             "position_std_m": finite_or_none(health.position_std_m), "yaw_std_rad": finite_or_none(health.yaw_std_rad),
@@ -469,28 +483,28 @@ class LocalizationSupervisor(Node):
             "travel_floor_path_m": self.travel_floor.path_m, "travel_floor_std_m": self.travel_floor.floor(),
             **extra,
         }
-        # 쓰기 실패(디스크 부족·닫힌 파일·권한 등)는 진단만 끄고 판정·발행·재위치 응답은 계속한다.
-        try:
-            self.diagnostics.write(json.dumps(entry, ensure_ascii=False) + "\n")
-            self.diagnostics.flush()
-        except (OSError, ValueError) as error:
-            self.get_logger().error(f"진단 기록 실패로 진단만 끔(판정은 계속): {error}")
+        self.diagnostics.submit(entry)
 
-            try:
-                self.diagnostics.close()
-            except (OSError, ValueError):
-                pass
-
-            self.diagnostics = None
-
-    # 판정 결과를 발행한다. 상태·유효성·사유가 바뀌면 revision을 올린다.
+    # 판정과 발행 수치가 달라지면 revision을 올리고 판정 전이만 로그에 남긴다.
     def publish(self, health, now):
-        key = (health.state, health.valid, health.reason)
+        anomaly = None
+        if (self.anomaly_model is not None and self.anomaly_model.map_id == self.map_id
+                and self.clock_valid and health.valid and self.inputs.amcl_stamp):
+            anomaly = self.anomaly_model.score(
+                (health.position_std_m, health.yaw_std_rad, now - self.inputs.amcl_stamp))
+        state_key = (health.state, health.valid, health.reason)
+        position_std = finite_or_none(health.position_std_m)
+        yaw_std = finite_or_none(health.yaw_std_rad)
+        position_std = round(position_std, 4) if position_std is not None else None
+        yaw_std = round(yaw_std, 4) if yaw_std is not None else None
+        anomaly = round(anomaly, 3) if anomaly is not None else None
+        key = (*state_key, position_std, yaw_std, anomaly)
 
         if key != self.last_key:
             self.revision += 1
+            if self.last_key is None or self.last_key[:3] != state_key:
+                self.get_logger().info(f"상태 {lh.STATE_NAMES[health.state]} ({health.reason or '-'}) rev {self.revision}")
             self.last_key = key
-            self.get_logger().info(f"상태 {lh.STATE_NAMES[health.state]} ({health.reason or '-'}) rev {self.revision}")
 
         self.health = health
         message = LocalizationHealth()
@@ -504,13 +518,8 @@ class LocalizationSupervisor(Node):
         message.meta.validity_reason = health.reason
         message.robot_id = self.robot_id
         message.state = health.state
-        message.position_std_m = float(health.position_std_m)
-        message.yaw_std_rad = float(health.yaw_std_rad)
-        anomaly = None
-        if (self.anomaly_model is not None and self.anomaly_model.map_id == self.map_id
-                and self.clock_valid and health.valid and self.inputs.amcl_stamp):
-            anomaly = self.anomaly_model.score(
-                (health.position_std_m, health.yaw_std_rad, now - self.inputs.amcl_stamp))
+        message.position_std_m = float('nan') if position_std is None else position_std
+        message.yaw_std_rad = float('nan') if yaw_std is None else yaw_std
         message.anomaly_score = 0.0 if anomaly is None else anomaly
         message.anomaly_model_available = anomaly is not None
         self.publisher.publish(message)
@@ -678,6 +687,49 @@ class LocalizationSupervisor(Node):
         self.get_logger().info(f"고정 출발 위치로 최초 초기화: map ({pose['x']}, {pose['y']}, yaw {pose['yaw']})")
 
 
+class DiagnosticJournal:
+    """Keep optional diagnostic disk I/O off the ROS callback executor."""
+
+    def __init__(self, stream, report_error):
+        self.stream, self.report_error = stream, report_error
+        self.rows = Queue(maxsize=512)
+        self.stop = Event()
+        self.dropped = 0
+        self.worker = Thread(target=self.write, name='b2_diagnostics', daemon=True)
+        self.worker.start()
+
+    def submit(self, entry):
+        if self.stop.is_set():
+            return
+        try:
+            self.rows.put_nowait({**entry, 'diagnostic_rows_dropped': self.dropped})
+        except Full:
+            self.dropped += 1
+
+    def write(self):
+        try:
+            with self.stream:
+                while not self.stop.is_set() or not self.rows.empty():
+                    try:
+                        batch = [self.rows.get(timeout=.1)]
+                    except QueueEmpty:
+                        continue
+                    for _ in range(31):
+                        try:
+                            batch.append(self.rows.get_nowait())
+                        except QueueEmpty:
+                            break
+                    self.stream.writelines(json.dumps(row, ensure_ascii=False) + '\n' for row in batch)
+                    self.stream.flush()
+        except (OSError, ValueError, TypeError) as error:
+            self.stop.set()
+            self.report_error(f'B2 진단 기록 중지: {error}')
+
+    def close(self):
+        self.stop.set()
+        self.worker.join(timeout=2.)
+
+
 # 진단 기록 파일을 덧붙이기로 연다(폴더가 없으면 만든다).
 def open_diagnostics(path):
     path = Path(path)
@@ -701,6 +753,8 @@ def main():
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
+        if node.diagnostics is not None:
+            node.diagnostics.close()
         node.destroy_node()
         rclpy.try_shutdown()
 

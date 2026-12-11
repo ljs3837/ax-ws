@@ -38,6 +38,11 @@ def setup(context):
         raise ValueError('camera_robot_ids must be a subset of robot_ids')
     lazy_rgb = LaunchConfiguration('lazy_rgb').perform(context) == 'true'
     lazy_arm_rgbd = LaunchConfiguration('lazy_arm_rgbd').perform(context) == 'true'
+    lazy_front_rgbd = LaunchConfiguration('lazy_front_rgbd', default='false').perform(context) == 'true'
+    exact_cameras = LaunchConfiguration('exact_rgbd_robot_ids', default='').perform(context)
+    exact_rgbd_robots = set(exact_cameras.split(',')) if exact_cameras else set()
+    if not exact_rgbd_robots <= camera_robots:
+        raise ValueError('exact_rgbd_robot_ids must list robots with B1 camera processing')
     if tool not in ('epick', 'suction', 'robotiq', 'primitive', 'parallel_wide'):
         raise ValueError('Unsupported tool')
     # sensor_processing은 처리 영상·깊이·점군(약 1~5 MB)을 발행하므로 큰 메시지 프로필을 준다.
@@ -48,6 +53,8 @@ def setup(context):
                               'process_cameras': process_cameras and robot in camera_robots,
                               'lazy_rgb': lazy_rgb,
                               'lazy_arm_rgbd': lazy_arm_rgbd,
+                              'lazy_front_rgbd': lazy_front_rgbd,
+                              'rgbd_exact_stamp': robot in exact_rgbd_robots,
                               'manipulator': robot in ('robot_1', 'robot_3'),
                               'tool_tof': robot in ('robot_1', 'robot_3') and tool in ('epick', 'suction')}],
                  additional_env=env)
@@ -61,8 +68,12 @@ def generate_launch_description():
                                                     choices=['true', 'false']),
         DeclareLaunchArgument('camera_robot_ids', default_value='',
                               description='Robots with B1 image processing enabled; empty enables all'),
+        DeclareLaunchArgument('exact_rgbd_robot_ids', default_value='',
+                              description='C2 cameras that need identical image, depth and calibration stamps'),
         DeclareLaunchArgument('lazy_rgb', default_value='false', choices=['true', 'false'],
                               description='Subscribe to standalone RGB on demand'),
         DeclareLaunchArgument('lazy_arm_rgbd', default_value='false', choices=['true', 'false'],
                               description='Subscribe to arm RGB-D on demand'),
+        DeclareLaunchArgument('lazy_front_rgbd', default_value='false', choices=['true', 'false'],
+                              description='Subscribe to front RGB-D on demand'),
                               OpaqueFunction(function=setup)])

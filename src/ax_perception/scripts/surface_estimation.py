@@ -259,7 +259,7 @@ def depth_digest(depth):
     if not isinstance(array, np.ndarray):
         return ''
 
-    return hashlib.sha256(np.ascontiguousarray(array).tobytes()).hexdigest()[:16]
+    return hashlib.sha256(np.ascontiguousarray(array)).hexdigest()[:16]
 
 
 # 관측 식별자. robot·정수 stamp_ns·시각 출처·frame·ROI·깊이 내용 지문으로 정하며 지속 object_id가 아니다.
@@ -406,6 +406,8 @@ def ransac_plane(points, settings, seed):
 
         if count > best_count:
             best, best_count = inliers, count
+            if count == len(points):
+                break
 
     return best
 

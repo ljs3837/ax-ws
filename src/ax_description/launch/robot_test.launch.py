@@ -5,7 +5,9 @@
 controller_config_dir가 주어지면 그 폴더의 YAML로 gz_ros2_control 플러그인만 모델에 넣는다.
 제어기 활성화(spawner)와 공구 노드는 ``ros2 launch ax_control simulation.launch.py``가 실행한다.
 """
+import hashlib
 import json
+from importlib.util import module_from_spec, spec_from_file_location
 import math
 import os
 import shlex
@@ -30,6 +32,49 @@ ROBOT_ROLES = {'robot_1': 'MANIPULATOR', 'robot_2': 'TRANSPORTER',
 # 모델별 A2 제어기 설정 파일 이름(controller_config_dir 안). 공통 파일 다음에 읽힌다.
 CONTROLLER_FILES = {'ax.urdf.xacro': 'ax1_controllers.yaml', 'ax_2.urdf.xacro': 'ax2_controllers.yaml'}
 COMMON_CONTROLLER_FILE = 'common_controllers.yaml'
+ARM_POSITION_JOINTS = {
+    'column_yaw_joint', 'shoulder_joint', 'elbow_joint', 'wrist_joint', 'gripper_rotation_joint',
+}
+
+
+def arm_spawn_profiles(filename, selected):
+    if not filename:
+        return {}
+    data = json.loads(Path(filename).read_text(encoding='utf-8'))
+    expected = {robot for robot in selected if ROBOT_ROLES[robot] == 'MANIPULATOR'}
+    if not isinstance(data, dict) or set(data) != expected:
+        raise ValueError('Initial arm profiles must match the active manipulators')
+    positions = {}
+    for robot, profile in data.items():
+        names, values = profile['names'], profile['positions']
+        if (profile.get('approved') is not True or len(names) != len(ARM_POSITION_JOINTS)
+                or set(names) != ARM_POSITION_JOINTS or len(values) != len(names)
+                or not all(type(value) in (int, float) and math.isfinite(value) for value in values)):
+            raise ValueError(f'Approved initial joint positions are required for {robot}')
+        positions[robot] = dict(zip(names, values))
+    return positions
+
+
+def with_initial_arm_positions(robot_description, positions):
+    robot = ET.fromstring(robot_description)
+    for name, value in positions.items():
+        joint = robot.find(f"./joint[@name='{name}']/limit")
+        interface = robot.find(f"./ros2_control/joint[@name='{name}']/state_interface[@name='position']")
+        if joint is None or interface is None or not float(joint.get('lower')) <= value <= float(joint.get('upper')):
+            raise ValueError(f'Initial arm position for {name} exceeds the generated model limits')
+        ET.SubElement(interface, 'param', {'name': 'initial_value'}).text = str(value)
+    return ET.tostring(robot, encoding='unicode')
+
+
+def _module_from_launch_share(package_share, name):
+    source = spec_from_file_location(name, package_share / 'launch' / f'{name}.py')
+    module = module_from_spec(source)
+    source.loader.exec_module(module)
+    return module
+
+
+def simulation_sensor_profile(package_share):
+    return _module_from_launch_share(package_share, 'simulation_sensor_profile').sensor_profile(package_share)
 
 
 # Gazebo 센서 토픽을 로봇별 ROS 경로로 연결한다. 외부 제어 명령을 대신 생성하지 않는다.
@@ -53,7 +98,7 @@ def bridges(robot_id, manipulator, tool='epick', *, lazy_cameras=False):
                                 ('points', 'PointCloud2', 'PointCloudPacked'),
                                 ('camera_info', 'CameraInfo', 'CameraInfo')]:
             add_sensor_bridge(name + '/' + suffix, 'sensor_msgs/msg/' + ros_type, 'gz.msgs.' + gz_type,
-                              lazy=lazy_cameras)
+                              lazy=lazy_cameras or suffix == 'points')
     add_sensor_bridge('imu', 'sensor_msgs/msg/Imu', 'gz.msgs.IMU')
     if manipulator and tool in ('epick', 'suction'):
         add_sensor_bridge(('epick_tof' if tool == 'epick' else 'suction_tof') + '/scan', 'sensor_msgs/msg/LaserScan', 'gz.msgs.LaserScan')
@@ -70,6 +115,7 @@ WORLD_CHOICES = list(WORLD_CATALOG['worlds'])
 # Per-world spawn overrides keep each robot clear of walls, racks and cargo.
 WORLD_SPAWN_POSITIONS = {name: [tuple(xy) for xy in entry['spawn_positions']]
                          for name, entry in WORLD_CATALOG['worlds'].items()}
+CHARGING_PADS = (('source', -15.0, -6.5), ('destination', 18.0, -6.5))
 # 큰 영상·점군 발행 노드에 줄 Fast DDS 프로필(config/fastdds_large_data.xml 주석 참고).
 DDS_PROFILE_ENV = 'FASTRTPS_DEFAULT_PROFILES_FILE'
 GZ_SDF_NAMESPACE = 'https://gazebosim.org'
@@ -86,7 +132,8 @@ def large_data_env(package_share):
     return {DDS_PROFILE_ENV: str(profile)}
 
 
-def performance_world(world, runtime_path, *, step_ms=2, profile=None, serial_postupdates=False):
+def performance_world(world, runtime_path, *, step_ms=2, profile=None, serial_postupdates=False,
+                      stage_sample=None):
     """Write Gazebo overrides to a private copy of the installed world."""
     tree = ET.parse(world)
     if serial_postupdates:
@@ -125,6 +172,8 @@ def performance_world(world, runtime_path, *, step_ms=2, profile=None, serial_po
         if solver_type is None:
             solver_type = ET.SubElement(solver, 'solver_type')
         solver_type.text = profile['solver_type']
+    if stage_sample is not None:
+        stage_sample(tree)
     target = runtime_path / world.name
     tree.write(target, encoding='utf-8', xml_declaration=True)
     return target
@@ -158,22 +207,9 @@ def setup(context):
         raise ValueError('controller_config_dir must contain ' + COMMON_CONTROLLER_FILE)
     tool_attach = LaunchConfiguration('tool_attach').perform(context).lower() == 'true'
     sensors_enabled = LaunchConfiguration('sensors').perform(context).lower() == 'true'
-    low_load = os.environ.get('AX_SIM_LOW_LOAD_PROFILE', 'false').lower()
-    profile_files = {'true': 'low_load_profile.yaml', 'standby': 'rtf1_standby_profile.yaml'}
-    profile = {}
-    if low_load != 'false':
-        if low_load not in profile_files:
-            raise ValueError('AX_SIM_LOW_LOAD_PROFILE must be false, true or standby')
-        profile_path = package_share / 'config' / profile_files[low_load]
-        profile = yaml.safe_load(profile_path.read_text(encoding='utf-8'))
-    lazy_cameras = 'true' if profile else os.environ.get('AX_SIM_LAZY_CAMERAS', 'false').lower()
-    if lazy_cameras not in ('true', 'false'):
-        raise ValueError('AX_SIM_LAZY_CAMERAS must be true or false')
-    camera_rate = float(profile.get('camera_rate_hz', os.environ.get('AX_SIM_CAMERA_RATE_HZ', '15')))
-    lidar_rate = float(profile.get('lidar_rate_hz', os.environ.get('AX_SIM_LIDAR_RATE_HZ', '10')))
-    camera_width = str(profile.get('camera_width', os.environ.get('AX_SIM_CAMERA_WIDTH', '640')))
-    if camera_width not in ('320', '640'):
-        raise ValueError('AX_SIM_CAMERA_WIDTH must be 320 or 640')
+    shared_battery = LaunchConfiguration('shared_sim_battery').perform(context).lower() == 'true'
+    separate_cameras = LaunchConfiguration('separate_camera_bridge').perform(context).lower() == 'true'
+    profile, lazy_cameras, camera_width, camera_rate, lidar_rate = simulation_sensor_profile(package_share)
     wheel_slip_override = os.environ.get('AX_SIM_WHEEL_SLIP1')
     wheel_slip = float('0.05' if wheel_slip_override is None else wheel_slip_override)
     default_ax1_speed_slip = 'true' if wheel_slip_override is None else 'false'
@@ -181,10 +217,6 @@ def setup(context):
         'AX_SIM_AX1_SPEED_WHEEL_SLIP', default_ax1_speed_slip).lower()
     if ax1_speed_wheel_slip not in ('true', 'false'):
         raise ValueError('AX_SIM_AX1_SPEED_WHEEL_SLIP must be true or false')
-    if not math.isfinite(camera_rate) or camera_rate <= 0:
-        raise ValueError('AX_SIM_CAMERA_RATE_HZ must be finite and positive')
-    if not math.isfinite(lidar_rate) or lidar_rate <= 0:
-        raise ValueError('AX_SIM_LIDAR_RATE_HZ must be finite and positive')
     if not math.isfinite(wheel_slip) or wheel_slip < 0:
         raise ValueError('AX_SIM_WHEEL_SLIP1 must be finite and non-negative')
     tool = LaunchConfiguration('tool').perform(context)
@@ -210,6 +242,23 @@ def setup(context):
     world = Path(test_fixture_world) if test_fixture_world else package_share / 'worlds' / selected_world
     if not world.is_file():
         raise ValueError('Selected world is not installed; rebuild ax_description: ' + str(world))
+    source_world = world
+    spawn_positions = (DEFAULT_SPAWN_POSITIONS if test_fixture_world else
+                       WORLD_SPAWN_POSITIONS.get(selected_world, DEFAULT_SPAWN_POSITIONS))
+    stage_sample = None
+    fixture = {}
+    if LaunchConfiguration('stage_receipt_sample').perform(context) == 'true':
+        if test_fixture_world or selected_world != 'planned/ax_warehouse.world':
+            raise ValueError('Receipt staging requires the stock textured warehouse')
+        receipt = _module_from_launch_share(package_share, 'warehouse_receipt_fixture')
+        protected = [*spawn_positions, *((x, y) for _, x, y in CHARGING_PADS)]
+        fixture['source_world_sha256'] = hashlib.sha256(world.read_bytes()).hexdigest()
+        targets = json.loads(LaunchConfiguration('receipt_sample_layout').perform(context)) or None
+
+        def stage_sample(tree):
+            staged = receipt.stage_stock_samples(tree, protected, targets)
+            fixture.update(model=receipt.SAMPLE_NAME, pose_xyz_yaw=staged[receipt.SAMPLE_NAME],
+                           objects=staged)
     physics_step_ms = os.environ.get('AX_SIM_PHYSICS_STEP_MS', '1')
     if not profile and physics_step_ms not in ('1', '2'):
         raise ValueError('AX_SIM_PHYSICS_STEP_MS must be 1 or 2')
@@ -217,12 +266,14 @@ def setup(context):
     if serial_postupdates not in ('true', 'false'):
         raise ValueError('AX_SIM_SERIAL_POSTUPDATES must be true or false')
     serial_postupdates = serial_postupdates == 'true'
-    if profile or physics_step_ms == '2' or serial_postupdates:
+    step_ms = profile['physics_step_ms'] if profile else int(physics_step_ms)
+    if profile or physics_step_ms == '2' or serial_postupdates or stage_sample is not None:
         if test_fixture_world:
             raise ValueError('Gazebo performance overrides apply only to catalog warehouse worlds')
-        step_ms = profile['physics_step_ms'] if profile else int(physics_step_ms)
         world = performance_world(world, runtime_path, step_ms=step_ms, profile=profile,
-                                  serial_postupdates=serial_postupdates)
+                                  serial_postupdates=serial_postupdates, stage_sample=stage_sample)
+    if fixture:
+        fixture['staged_world_sha256'] = hashlib.sha256(world.read_bytes()).hexdigest()
     actions.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(str(
         Path(get_package_share_directory('ros_gz_sim')) / 'launch' / 'gz_sim.launch.py')),
         launch_arguments={'gz_args': ('-r ' if gui else '-r -s --headless-rendering ') + shlex.quote(str(world)),
@@ -231,7 +282,7 @@ def setup(context):
     if not test_fixture_world:
         world_name = WORLD_CATALOG['worlds'][selected_world]['gz_world']
         pad = package_share / 'worlds' / 'planned' / 'charging_pad.sdf'
-        for name, x, y in (('source', -15.0, -6.5), ('destination', 18.0, -6.5)):
+        for name, x, y in CHARGING_PADS:
             station_xy.extend((x, y))
             actions.append(Node(package='ros_gz_sim', executable='create',
                 arguments=['-world', world_name, '-file', str(pad),
@@ -241,6 +292,7 @@ def setup(context):
     all_bridges = [{'ros_topic_name': '/clock', 'gz_topic_name': '/clock',
                     'ros_type_name': 'rosgraph_msgs/msg/Clock', 'gz_type_name': 'gz.msgs.Clock',
                     'direction': 'GZ_TO_ROS'}]
+    camera_bridges = []
     clock_max_hz = os.environ.get('AX_SIM_CLOCK_MAX_HZ', '')
     if clock_max_hz:
         rate = float(clock_max_hz)
@@ -249,11 +301,14 @@ def setup(context):
         all_bridges.clear()
         actions.append(Node(package='ax_description', executable='sim_clock_bridge',
                             parameters=[{'max_publish_hz': rate}], output='screen'))
-    spawn_positions = DEFAULT_SPAWN_POSITIONS if test_fixture_world else WORLD_SPAWN_POSITIONS.get(selected_world, DEFAULT_SPAWN_POSITIONS)
     robot_id_selection = LaunchConfiguration('robot_ids').perform(context)
     selected_indices = [int(value.removeprefix('robot_')) - 1 for value in robot_id_selection.split(',')] if robot_id_selection else list(range(robot_count))
     if len(selected_indices) != len(set(selected_indices)) or any(robot_index not in range(4) for robot_index in selected_indices):
         raise ValueError('robot_ids must be unique robot_1 through robot_4')
+    initial_arm_file = LaunchConfiguration('arm_spawn_profiles_file').perform(context)
+    if initial_arm_file and not control:
+        raise ValueError('Initial arm profiles require Gazebo ros2_control')
+    initial_arms = arm_spawn_profiles(initial_arm_file, [f'robot_{index + 1}' for index in selected_indices])
     for robot_index in selected_indices:
         robot_id = 'robot_' + str(robot_index + 1)
         manipulator = ROBOT_ROLES[robot_id] == 'MANIPULATOR'
@@ -276,8 +331,10 @@ def setup(context):
                                    'tool_attach': 'true' if tool_attach else 'false'})
         robot_description = xacro.process_file(str(package_share / 'urdf' / model_filename),
                                                mappings=model_mappings).toxml()
+        if robot_id in initial_arms:
+            robot_description = with_initial_arm_positions(robot_description, initial_arms[robot_id])
         pose_topic = ''
-        if profile and station_xy:
+        if profile and station_xy and not shared_battery:
             pose_topic = f'{robot_namespace}/sim/battery_pose'
             robot_description = add_battery_pose_publisher(
                 robot_description, pose_topic, profile['battery_pose_hz'])
@@ -291,25 +348,56 @@ def setup(context):
                        '-x', str(spawn_x), '-y', str(spawn_y), '-z', '.42' if manipulator else '.30'],
             output='screen')
         actions.append(spawn_robot)
-        if station_xy:
+        if station_xy and not shared_battery:
             actions.append(Node(package='ax_description', executable='sim_battery.py',
                 namespace=robot_namespace, parameters=[{'use_sim_time': True,
                     'robot_id': robot_id, 'world_name': world_name,
                     'station_xy': station_xy, 'pose_topic': pose_topic}], output='screen'))
         if sensors_enabled:
-            all_bridges.extend(bridges(robot_id, manipulator, tool, lazy_cameras=lazy_cameras == 'true'))
+            for bridge in bridges(robot_id, manipulator, tool, lazy_cameras=lazy_cameras == 'true'):
+                sensor = bridge['ros_topic_name'].split('/')[4]
+                if separate_cameras and sensor in ('front_rgb', 'arm_rgb', 'front_rgbd', 'arm_rgbd'):
+                    camera_bridges.append(bridge)
+                else:
+                    all_bridges.append(bridge)
         if manipulator and sensors_enabled and tool in ('epick', 'suction'):
             actions.append(Node(package='ax_description', executable='tof_range.py', namespace=robot_namespace,
                 parameters=[{'use_sim_time': True, 'frame_id': robot_id + '/tool_tof_link',
                              'input_topic': 'sensors/' + ('epick_tof' if tool == 'epick' else 'suction_tof') + '/scan'}], output='screen'))
+    robot_ids = [f'robot_{index + 1}' for index in selected_indices]
+    if station_xy and shared_battery:
+        actions.append(Node(package='ax_description', executable='sim_battery.py', namespace='/ax',
+                            parameters=[{'use_sim_time': True, 'robot_ids_csv': ','.join(robot_ids),
+                                         'world_name': world_name, 'station_xy': station_xy}], output='screen'))
     bridge_file = runtime_path / 'bridge.yaml'
     bridge_file.write_text(yaml.safe_dump(all_bridges))
     # 영상·깊이·점군을 ROS로 내는 발행자이므로 큰 메시지 DDS 프로필을 이 노드에만 준다.
     actions.append(Node(package='ros_gz_bridge', executable='parameter_bridge',
         parameters=[{'config_file': str(bridge_file), 'use_sim_time': True}], output='screen',
-        additional_env=large_data_env(package_share)))
-    (runtime_path / 'manifest.json').write_text(json.dumps({'robots': len(selected_indices), 'control': control,
-        'world': str(world), 'bridge_count': len(all_bridges)}, indent=2))
+        additional_env={} if camera_bridges else large_data_env(package_share)))
+    if camera_bridges:
+        camera_bridge_file = runtime_path / 'camera_bridge.yaml'
+        camera_bridge_file.write_text(yaml.safe_dump(camera_bridges), encoding='utf-8')
+        actions.append(Node(package='ros_gz_bridge', executable='parameter_bridge', name='camera_bridge',
+                            parameters=[{'config_file': str(camera_bridge_file), 'use_sim_time': True}],
+                            output='screen', additional_env=large_data_env(package_share)))
+    manifest = {'robots': len(selected_indices), 'robot_ids': robot_ids,
+                'control': control, 'world': str(world), 'source_world': str(source_world),
+                'world_sha256': hashlib.sha256(world.read_bytes()).hexdigest(),
+                'bridge_count': len(all_bridges) + len(camera_bridges),
+                'separate_camera_bridge_count': len(camera_bridges), 'receipt_fixture': fixture,
+                'initial_arm_positions': initial_arms,
+                'shared_sim_battery': bool(station_xy and shared_battery),
+                'sensors': {'enabled': sensors_enabled, 'camera_width': int(camera_width),
+                            'camera_rate_hz': camera_rate, 'lidar_rate_hz': lidar_rate,
+                            'lazy_cameras': lazy_cameras == 'true'},
+                'physics': {**profile, 'step_ms': step_ms, 'serial_postupdates': serial_postupdates}}
+    serialized = json.dumps(manifest, indent=2) + '\n'
+    (runtime_path / 'manifest.json').write_text(serialized, encoding='utf-8')
+    manifest_file = LaunchConfiguration('simulation_manifest_file').perform(context)
+    if manifest_file:
+        with Path(manifest_file).open('x', encoding='utf-8') as stream:
+            stream.write(serialized)
     return actions
 
 
@@ -320,6 +408,14 @@ def generate_launch_description():
                               choices=WORLD_CHOICES),
         DeclareLaunchArgument('test_fixture_world', default_value='',
                               description='Test-only generated SDF fixture; not a selectable map'),
+        DeclareLaunchArgument('stage_receipt_sample', default_value='false', choices=['true', 'false'],
+                              description='Start the stock brown box in the Gazebo intake zone'),
+        DeclareLaunchArgument('receipt_sample_layout', default_value='{}',
+                              description='Stock receipt sample IDs and world x, y, yaw'),
+        DeclareLaunchArgument('arm_spawn_profiles_file', default_value='',
+                              description='Approved joint positions for Gazebo startup'),
+        DeclareLaunchArgument('simulation_manifest_file', default_value='',
+                              description='Optional new file for the effective simulation settings'),
         DeclareLaunchArgument('robots', default_value='2', choices=['1', '2', '4']),
         DeclareLaunchArgument('gui', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('controller_config_dir', default_value='',
@@ -327,6 +423,10 @@ def generate_launch_description():
         DeclareLaunchArgument('tool_attach', default_value='false', choices=['true', 'false'],
                               description='Add the A2 suction attach plugin (epick/suction only)'),
         DeclareLaunchArgument('sensors', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('shared_sim_battery', default_value='false', choices=['true', 'false'],
+                              description='Subscribe to world poses once for all simulated batteries'),
+        DeclareLaunchArgument('separate_camera_bridge', default_value='false', choices=['true', 'false'],
+                              description='Keep camera conversion in a separate Gazebo bridge process'),
         DeclareLaunchArgument('tool', default_value='epick', choices=['epick', 'suction', 'primitive', 'robotiq', 'parallel_wide']),
         DeclareLaunchArgument('payload_mass', default_value='0.0', description='Fixed test mass at TCP, not suction success'),
         DeclareLaunchArgument('robot_ids', default_value='', description='Optional comma-separated robot IDs'),

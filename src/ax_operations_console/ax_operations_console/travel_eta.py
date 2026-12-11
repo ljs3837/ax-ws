@@ -15,13 +15,14 @@ class TravelEta:
         from ax_travel_time_ml.features import LocationCatalog
         from ax_travel_time_ml.predict import EtaPredictor
 
-        self.uri = Path(store).resolve(strict=True).as_uri() + '?mode=ro'
+        self.uri = Path(store).resolve().as_uri() + '?mode=ro'
         self.model = EtaPredictor(model_dir, catalog=LocationCatalog.load(catalog_file))
         self.running, self.states = gm.TASK_RUNNING, state_from_dict
         self.sample = eta_sample
         self.task_ids, self.sim_clock, self.log_error = task_ids, sim_clock, log_error
         self.lock = Lock()
         self.value = {}
+        self.predictions = {}
         self.stop = Event()
         self.worker = Thread(target=self.refresh, name='console_eta', daemon=True)
         self.worker.start()
@@ -32,6 +33,8 @@ class TravelEta:
             try:
                 ids = tuple(dict.fromkeys(self.task_ids()))[:64]
                 result = self.read(ids) if ids else {}
+                if not ids:
+                    self.predictions.clear()
                 last_error = None
             except (sqlite3.Error, KeyError, ValueError, TypeError, OSError, RuntimeError) as error:
                 result = {}
@@ -47,7 +50,7 @@ class TravelEta:
         if not math.isfinite(now) or now <= 0:
             return {}
         marks = ','.join('?' for _ in task_ids)
-        result = {}
+        inputs = []
         with closing(sqlite3.connect(self.uri, uri=True, timeout=.15)) as db:
             db.execute('BEGIN')
             rows = db.execute(f'SELECT state_json FROM tasks WHERE task_id IN ({marks})', task_ids)
@@ -65,20 +68,37 @@ class TravelEta:
                     sent = row['sent_sim_s']
                     if sent is None or sent <= 0 or sent > now:
                         continue
-                    previous = db.execute(
-                        'SELECT duration_sim_s FROM eta_samples WHERE task_id=? AND robot_id=? '
-                        "AND status='SUCCEEDED' AND provenance='LIVE' AND finished_sim_s <= ? "
-                        'AND duration_sim_s > 0 ORDER BY finished_sim_s DESC LIMIT 1',
-                        (state.spec.task_id, row['robot_id'], sent)).fetchone()
-                    eta = self.model.predict(row, prev_nav_duration_s=previous[0] if previous else None)
-                    if eta.eta_s is None or not math.isfinite(eta.eta_s):
-                        continue
-                    legs.append({'robot_id': row['robot_id'], 'step': step.step_key, 'sim_s': eta.eta_s,
-                                 'elapsed_sim_s': now - sent, 'source': eta.source, 'reasons': eta.reasons})
+                    identity = (row['execution_id'], state.assignment.assignment_generation, sent,
+                                row['object_state'], row['carrying_object'], row['corridor_wait_s'])
+                    previous = None
+                    if identity not in self.predictions:
+                        previous = db.execute(
+                            'SELECT duration_sim_s FROM eta_samples WHERE task_id=? AND robot_id=? '
+                            "AND status='SUCCEEDED' AND provenance='LIVE' AND finished_sim_s <= ? "
+                            'AND duration_sim_s > 0 ORDER BY finished_sim_s DESC LIMIT 1',
+                            (state.spec.task_id, row['robot_id'], sent)).fetchone()
+                    legs.append((identity, row, previous[0] if previous else None))
                 if legs:
-                    result[state.spec.task_id] = {'task_revision': state.spec.task_revision,
-                                                  'assignment_generation': state.assignment.assignment_generation,
-                                                  'legs': legs}
+                    inputs.append((state.spec.task_id, state.spec.task_revision,
+                                   state.assignment.assignment_generation, legs))
+        predictions, result = {}, {}
+        for task_id, revision, generation, rows in inputs:
+            legs = []
+            for identity, row, previous in rows:
+                eta = self.predictions.get(identity)
+                if eta is None:
+                    eta = self.model.predict(row, prev_nav_duration_s=previous)
+                predictions[identity] = eta
+                if eta.eta_s is None or not math.isfinite(eta.eta_s) or eta.eta_s <= 0:
+                    continue
+                elapsed = now - row['sent_sim_s']
+                legs.append({'robot_id': row['robot_id'], 'step': row['step_key'], 'sim_s': eta.eta_s,
+                             'elapsed_sim_s': elapsed,
+                             'remaining_sim_s': eta.eta_s - elapsed if elapsed < eta.eta_s else None,
+                             'source': eta.source, 'reasons': eta.reasons})
+            if legs:
+                result[task_id] = {'task_revision': revision, 'assignment_generation': generation, 'legs': legs}
+        self.predictions = predictions
         return result
 
     def snapshot(self):

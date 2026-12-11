@@ -2,6 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>ax_fleet_manager</name>
+  <exec_depend>std_msgs</exec_depend>
   <version>0.0.0</version>
   <description>D2 group task step machine (W3-W5 development): pure engine, D2 SQLite ledger with receipt intake and inventory, mock ports and development-namespace outputs, plus a development mixed-mode node (d2_dev_live) that links D1 navigation and A4 stop state in the same process. No operational output.</description>
   <maintainer email="yhs@todo.todo">yhs</maintainer>

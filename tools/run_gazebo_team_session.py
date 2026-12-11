@@ -1,13 +1,14 @@
 """Start the team Gazebo launch with isolated ROS and Gazebo discovery."""
 
 import argparse
-from contextlib import contextmanager, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 import fcntl
 import json
 import os
 from pathlib import Path
 import signal
 import socket
+import sqlite3
 import subprocess
 from tempfile import gettempdir, mkdtemp
 import time
@@ -15,6 +16,89 @@ from uuid import uuid4
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
+WORKFLOWS = ('intake-preview', 'intake-prepare', 'intake-qualify', 'intake-transport')
+
+
+def _qualification_arguments(directory, options):
+    bundle = directory / 'qualification.json'
+    manifest = json.loads(bundle.read_text(encoding='utf-8'))
+    assignment = manifest['assignment']
+    values = {name: row['path'] for name, row in manifest['inputs'].items()}
+    pair = [assignment[key] for key in ('manipulator_robot_id', 'transporter_robot_id')]
+    robot_ids = options.get('robot_ids', ','.join(pair))
+    if not set(pair) <= set(robot_ids.split(',')):
+        raise ValueError('The qualification launch must include both assigned robots')
+    values.update(enable_sim_drive='true', enable_sim_arm='true', execute_post_contact='true',
+                  stage_receipt_sample='true', receipt_observation_source='off',
+                  only_intake_tasks='false', auto_gazebo_profiles='false', c1_weights='off',
+                  qualification_file=str(bundle),
+                  robot_ids=robot_ids)
+    for field in ('arm_retraction_profiles_file', 'sim_placement_file', 'safety_robot_params_files'):
+        if not options.get(field):
+            raise ValueError(f'Qualification requires launch input {field}')
+    if (directory / 'd2.sqlite').exists():
+        raise ValueError('Qualification needs a new state directory for each run')
+    if any(key in options and options[key] != value for key, value in values.items()):
+        raise ValueError('Qualification uses the task and inputs in qualification.json')
+    if not 0 < float(options.get('k0_seconds', '900')) < float('inf'):
+        raise ValueError('Qualification requires independent K0 recording')
+    return {'k0_seconds': '900', **options, **values}
+
+
+class QualificationProgress:
+    def __init__(self, directory, seconds):
+        from ax_fleet_manager import group_model as gm
+
+        self.task_id = json.loads((directory / 'qualification.json').read_text(encoding='utf-8'))['task_id']
+        self.database = directory / 'd2.sqlite'
+        self.finished = {gm.TASK_COMPLETED: 'COMPLETED', gm.TASK_CANCELED: 'CANCELED', gm.TASK_FAILED: 'FAILED'}
+        self.deadline = time.monotonic() + 120. + float(seconds)
+
+    def outcome(self):
+        if self.database.is_file():
+            try:
+                with closing(sqlite3.connect(self.database.as_uri() + '?mode=ro', uri=True, timeout=.05)) as connection:
+                    item = connection.execute('SELECT state_json FROM tasks WHERE task_id=?', (self.task_id,)).fetchone()
+            except sqlite3.OperationalError:
+                item = None
+            if item:
+                phase = self.finished.get(json.loads(item[0])['task_state'])
+                if phase:
+                    return phase
+        return 'TIMEOUT' if time.monotonic() >= self.deadline else ''
+
+
+def workflow_arguments(workflow, directory, options):
+    if workflow is None:
+        return options
+    if workflow == 'intake-qualify':
+        return _qualification_arguments(directory, options)
+    transport = workflow == 'intake-transport'
+    required = {'enable_sim_drive': str(transport).lower(), 'enable_sim_arm': str(transport).lower(),
+                'retain_intake_for_transport': str(workflow == 'intake-prepare').lower(),
+                'only_intake_tasks': 'true'}
+    defaults = {'stage_receipt_sample': 'true'}
+    if transport:
+        from install_verified_gazebo_intake import bundle_paths, initialize_bundle
+
+        if 'c1_robot_id' not in options and 'c1_robot_ids' not in options:
+            robots = options.get('robot_ids', 'robot_1,robot_2,robot_3,robot_4').split(',')
+            defaults['c1_robot_ids'] = ','.join(robot for robot in robots if robot in ('robot_1', 'robot_3'))
+        defaults['execute_post_contact'] = 'true'
+        supporting = ['arm_retraction_profiles_file', 'sim_placement_file', 'safety_robot_params_files']
+        if options.get('gazebo_receipt_profile') or options.get('stage_receipt_sample') == 'false':
+            supporting.append('sim_cargo_geometry_file')
+        missing = [key for key in supporting if not options.get(key)]
+        if missing:
+            raise ValueError('Transport requires launch inputs: ' + ', '.join(missing))
+        required.update({name: str(path) for name, path in bundle_paths(directory / 'intake_bundle').items()},
+                        require_intake_surface='true')
+    conflicting = [key for key, value in required.items() if key in options and options[key] != value]
+    if conflicting:
+        raise ValueError(f'{workflow} controls these launch arguments: ' + ', '.join(conflicting))
+    if transport:
+        initialize_bundle(directory / 'intake_bundle')
+    return {**defaults, **options, **required}
 
 
 def _domain_is_in_use(domain):
@@ -62,10 +146,12 @@ def finish(process):
         break
 
 
-def run(directory, launch_arguments):
+def run(directory, launch_arguments, workflow=None):
     if any(':=' not in arg or not arg.split(':=', 1)[0] for arg in launch_arguments):
         raise ValueError('Launch arguments must use name:=value')
     overrides = dict(arg.split(':=', 1) for arg in launch_arguments)
+    if len(overrides) != len(launch_arguments):
+        raise ValueError('Each launch argument may occur once')
     if 'state_dir' in overrides:
         raise ValueError('Use --state-dir on the session wrapper to retain logs and ledgers together')
     directory.mkdir(parents=True, exist_ok=True)
@@ -84,6 +170,7 @@ def run(directory, launch_arguments):
             fcntl.flock(state_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError(f'The team ledgers are active in another session: {directory}') from exc
+        overrides = workflow_arguments(workflow, directory, overrides)
         domain = scope.enter_context(choose_domain())
         env.update(ROS_DOMAIN_ID=str(domain), GZ_PARTITION=f'ax_team_{uuid4().hex}',
                    ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST', RMW_IMPLEMENTATION='rmw_fastrtps_cpp',
@@ -113,21 +200,34 @@ def run(directory, launch_arguments):
                 weights = REPOSITORY / 'vision_models/box_w4_textured/weights/last.pt'
             default_profiles = str(bool(weights and weights != 'off' and Path(weights).is_file())).lower()
             cmd.append(f'auto_gazebo_profiles:={default_profiles}')
-        cmd.extend(launch_arguments)
+        cmd.extend(f'{key}:={value}' for key, value in overrides.items())
         manifest = {'domain': domain, 'gazebo_partition': env['GZ_PARTITION'],
-                    'discovery': env['ROS_DISCOVERY_SERVER'], 'command': cmd}
+                    'discovery': env['ROS_DISCOVERY_SERVER'], 'command': cmd, 'workflow': workflow}
         (session_dir / 'session.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
                                                  encoding='utf-8')
         print(f'Gazebo session {domain} | {session_dir}', flush=True)
+        qualification = (QualificationProgress(directory, overrides['k0_seconds'])
+                         if workflow == 'intake-qualify' else None)
         process = subprocess.Popen(cmd, cwd=REPOSITORY, env=env, start_new_session=True)
         scope.callback(finish, process)
         try:
             while True:
                 try:
-                    return process.wait(timeout=1.)
+                    exit_code = process.wait(timeout=1.)
+                    if qualification is None:
+                        return exit_code
+                    outcome = qualification.outcome() or 'LAUNCH_EXITED'
                 except subprocess.TimeoutExpired:
                     if discovery.poll() is not None:
                         raise RuntimeError(f'Local DDS discovery server stopped; see {server_log.name}')
+                    outcome = qualification.outcome() if qualification is not None else ''
+                    if not outcome:
+                        continue
+                (session_dir / 'qualification-result.json').write_text(
+                    json.dumps({'task_id': qualification.task_id, 'outcome': outcome}, indent=2) + '\n',
+                    encoding='utf-8')
+                print(f'Gazebo qualification task {outcome} | {qualification.task_id}', flush=True)
+                return 0 if outcome == 'COMPLETED' else 1
         except KeyboardInterrupt:
             return 130
 
@@ -135,10 +235,13 @@ def run(directory, launch_arguments):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state-dir', type=Path, help='Directory for the ledgers and launch records')
+    parser.add_argument('--workflow', choices=WORKFLOWS)
     parser.add_argument('args', nargs='*', help='Arguments passed to the ROS launch')
     args = parser.parse_args()
+    if args.workflow in ('intake-prepare', 'intake-qualify', 'intake-transport') and args.state_dir is None:
+        parser.error('This intake workflow requires an explicit --state-dir')
     directory = args.state_dir.expanduser().resolve() if args.state_dir else Path(mkdtemp(prefix='ax-team-'))
-    return run(directory, args.args)
+    return run(directory, args.args, workflow=args.workflow)
 
 
 if __name__ == '__main__':

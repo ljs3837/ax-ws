@@ -7,12 +7,16 @@ from jsonschema import Draft202012Validator
 
 
 SCHEMA = json.loads(Path(__file__).with_name('plan_draft.schema.json').read_text(encoding='utf-8'))
+DRAFT_VALIDATOR = Draft202012Validator(SCHEMA)
+OPERATION_ROLE = {'PICK_AND_STOW': 'MANIPULATOR', 'UNLOAD_AND_PLACE': 'MANIPULATOR',
+                  'RETRACT_ARM': 'MANIPULATOR', 'CONFIRM_LOAD': 'TRANSPORTER'}
 
 
 def validate_draft(draft, context):
     """Return a validated draft for review. Context comes from an authoritative snapshot adapter."""
-    Draft202012Validator(SCHEMA).validate(draft)
+    DRAFT_VALIDATOR.validate(draft)
     if (type(context.get('snapshot_id')) is not int or context['snapshot_id'] <= 0
+            or type(draft['snapshot_id']) is not int
             or draft['snapshot_id'] != context['snapshot_id']):
         raise ValueError('Snapshot mismatch')
     if draft['decision'] == 'NO_ACTION':
@@ -23,14 +27,19 @@ def validate_draft(draft, context):
     locations = context['locations']
     steps = draft['steps']
     ids = {step['step_key'] for step in steps}
-    if len(ids) != len(steps) or set(draft['task_ids']) != {step['task_id'] for step in steps}:
-        raise ValueError('Duplicate step key or inconsistent task scope')
+    if (len(ids) != len(steps) or 'FAIL_TERMINATE' in ids
+            or set(draft['task_ids']) != {step['task_id'] for step in steps}):
+        raise ValueError('Invalid step key or inconsistent task scope')
     graph = {}
+    condition_ids = set()
     for step in steps:
         task = tasks.get(step['task_id'])
         if not task or step['object_id'] != task['object_id']:
             raise ValueError('Unknown task or mismatched object')
         role, robot = step['robot_role'], step['robot_id']
+        operation = step['operation']
+        if operation in OPERATION_ROLE and role != OPERATION_ROLE[operation]:
+            raise ValueError('Operation does not match the required robot role')
         if robot and context['robot_roles'].get(robot) != role:
             raise ValueError('Robot is outside the snapshot role roster')
         assignment = task.get('assignment', {})
@@ -38,8 +47,8 @@ def validate_draft(draft, context):
             raise ValueError('An existing assignment cannot be changed through a plan step')
         location = locations.get(step['location_id'])
         if (step['location_id'] and location is None
-                or step['operation'] == 'WAIT' and location != 'WAIT'
-                or step['operation'] == 'NAVIGATE_TO' and not step['location_id']):
+                or operation == 'WAIT' and location != 'WAIT'
+                or operation == 'NAVIGATE_TO' and not step['location_id']):
             raise ValueError('Invalid registered location')
         if step['terminal'] and step['on_failure'] != 'FAIL_TERMINATE':
             raise ValueError('Terminal step has a failure successor')
@@ -53,9 +62,11 @@ def validate_draft(draft, context):
                 raise ValueError('Unknown failure target')
             graph.setdefault(step['on_failure'], set()).add(key)
         conditions = step['preconditions']
-        if len({item['precondition_id'] for item in conditions}) != len(conditions):
-            raise ValueError('Duplicate condition ID within a step')
         for item in conditions:
+            condition_id = item['precondition_id']
+            if condition_id in condition_ids:
+                raise ValueError('Duplicate condition ID in the plan')
+            condition_ids.add(condition_id)
             owner, target = item['condition_owner'], item['robot_id']
             if (item['predicate'] not in context['predicates'].get(owner, ())
                     or (owner == 'D' and target)

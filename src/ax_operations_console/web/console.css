@@ -51,6 +51,11 @@ main{display:grid;grid-template-columns:minmax(220px,19%) minmax(0,1fr) minmax(2
 .side{display:flex;flex-direction:column;overflow:hidden}
 .side .scroll{overflow:auto;min-height:0;flex:1}
 .side .foot{padding:8px var(--pad);border-top:1px solid var(--border);font-size:var(--fs-small);color:var(--muted)}
+.side .inventory{border-top:1px solid var(--border);font-size:var(--fs-small)}
+.side .inventory summary{padding:8px var(--pad);cursor:pointer}
+.side .inventory summary span{color:var(--muted);margin-left:6px}
+.side .inventory .scroll{max-height:22vh}
+.inventory-meta{padding:5px 8px;color:var(--muted)}
 
 /* 표 */
 table.grid{width:100%;border-collapse:collapse;font-size:var(--fs-small)}

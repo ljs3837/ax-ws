@@ -12,6 +12,12 @@ import hashlib
 import json
 
 DERIVE_RULE_VERSION = 'derive-v1'
+CORRIDOR_APPROACH_SUFFIX = ':d3-approach'
+CORRIDOR_CROSSING_SUFFIX = ':d3-crossing'
+INTAKE_ACTION_GROUPS = (
+    ('load_pick_and_stow', 'PICK_AND_STOW'),
+    ('unload_place', 'UNLOAD_AND_PLACE'),
+)
 
 
 # 문자열이 JCS와 표준 json 직렬화 결과가 같아지는 범위인지 확인한다
@@ -47,3 +53,11 @@ def make_execution_id(root_execution_id, step_key, operation, attempt_index):
                          ensure_ascii=False).encode('utf-8')
 
     return hashlib.sha256(encoded).hexdigest()[:32]
+
+
+def intake_action_executions(root_execution_id):
+    return [
+        (make_execution_id(root_execution_id, step, operation, 0),
+         tuple(make_execution_id(root_execution_id, step, child, 0) for child in ('PICK', 'PLACE')))
+        for step, operation in INTAKE_ACTION_GROUPS
+    ]

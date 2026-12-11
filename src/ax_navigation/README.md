@@ -4,6 +4,10 @@
 
 빌드 후 설치 환경을 source하면 `from ax_navigation.navigation_client import NavigationClient`로 가져올 수 있다.
 D2가 제공한 ROS 노드를 executor에서 spin하고 D1 원장은 이전과 같은 경로로 연다.
+`assignment_readiness_reason()`으로 배정 전에 이전 D1 보류나 결과가 아직 확정되지 않은 실행을 확인할 수 있다.
+`register_execution_listener(callback)`은 원장 상태가 바뀌면 같은 실행기에서 `execution_id`를 알린다.
+D2는 알림을 받으면 `get_execution()`으로 저장된 상태를 읽는다. 프로세스 재시작 뒤에도 같은 조회 경로를 쓴다.
+`input_diagnostics()`는 최근 수신한 유효 입력의 도착 간격과 현재 표본 나이를 보여준다. 주행 허용 여부는 기존 만료 기준으로 판정한다.
 Nav2는 경로 계산과 경로 추종 Action의 응답을 200 ms까지 기다린다. 4대 시험에서는 경로 갱신의
 응답이 Jazzy 기본값인 20 ms를 넘겨 주행이 중단된 사례를 확인했다.
 
@@ -222,7 +226,9 @@ LOST 및 위치/양쪽 scan 수신 중단에 따른 실제 Action 취소 왕복�
 - TF는 공통 `/tf`·`/tf_static`, 로봇의 base/odom/센서 프레임은 접두사로 구분한다.
 - 출력: `/ax/robot_<n>/nav/cmd_vel`, `geometry_msgs/TwistStamped`만 발행한다.
   제어기 입력에 직접 연결하지 않는다. A4 최종 게이트는 별도 담당 구현이다.
-- NavigateToPose: `/ax/robot_<n>/navigate_to_pose`. 위 D1 어댑터가 실행 기록과 취소를 처리하며, D2의 실제 호출 연결은 남아 있다.
+- NavigateToPose: `/ax/robot_<n>/navigate_to_pose`. 혼합 개발 모드의 D2는 같은 프로세스에서 D1 어댑터의
+  주행 요청·취소·원장 조회를 호출한다. 통로 접근과 통과에 사용한 중간 목표는 각 UUID로 재대조하며, 중간 목표의
+  도착을 최종 목적지 도착으로 처리하지 않는다.
 
 ## 설정
 

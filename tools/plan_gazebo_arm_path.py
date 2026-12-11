@@ -128,7 +128,7 @@ def plan(request):
 
         static_and_dynamic, scene_evidence = warehouse_boxes(
             scene['world_file'], scene['map_info_file'], scene['dynamic_models'],
-            contact_model=scene.get('contact_model', ''))
+            contact_model=scene.get('contact_model', ''), simulation_manifest=scene.get('simulation_manifest'))
         floor_models = {'floor_source', 'floor_destination', 'floor_transfer_corridor'}
         floor_ids = {name for name in static_and_dynamic if name.split('/', 1)[0] in floor_models}
         if frame != 'map':

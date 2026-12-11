@@ -27,6 +27,9 @@ DEFAULT_LIMITS = {
     'pose': 5.0,
     'battery': 5.0,
     'tasks': 3.0,
+    'inventory': 3.0,
+    'load': 0.5,
+    'fleet': 3.0,
 }
 ROBOT_KINDS = ('actuation', 'safety', 'health', 'executor', 'pose', 'battery')
 META_KINDS = ('actuation', 'safety', 'health', 'executor', 'tasks')
@@ -115,6 +118,11 @@ class Slot:
             # stamp는 큰 쪽을 유지한다. 시스템 시계가 역행해 stamp가 줄어든 재발행도 받되,
             # 표본 나이는 줄이지 않는다(보수적)
             if same_revision:
+                if previous.valid and not sample.valid:
+                    sample.stamp = max(sample.stamp, previous.stamp)
+                    self.sample, self.recv_boot = sample, now_boot
+                    self.counts['accepted'] += 1
+                    return True
                 if sample.stamp < previous.stamp:
                     self.counts['stamp_regressed_same_revision'] += 1
                 else:
@@ -207,7 +215,7 @@ class ConsoleState:
 
     # 로봇 목록(출처 포함)과 판정 설정으로 슬롯 생성
     def __init__(self, robots, robot_source, limits=None, future_tolerance_s=0.1,
-                 display_grace_s=0.5):
+                 display_grace_s=0.5, with_inventory=False, with_load=False, with_fleet=False):
         self.robots = [dict(r) for r in robots]
         self.robot_source = robot_source
         self.limits = dict(DEFAULT_LIMITS, **(limits or {}))
@@ -216,6 +224,13 @@ class ConsoleState:
         self.slots = {r['robot_id']: {kind: Slot(kind) for kind in ROBOT_KINDS}
                       for r in self.robots}
         self.tasks = Slot('tasks')
+        self.inventory = Slot('inventory') if with_inventory else None
+        self.fleet = Slot('fleet') if with_fleet else None
+        self.operation = Slot('operation') if with_fleet else None
+        if with_load:
+            for robot in self.robots:
+                if robot['role'] == 'TRANSPORTER':
+                    self.slots[robot['robot_id']]['load'] = Slot('load')
 
     # 로봇 입력 반영
     def update_robot(self, robot_id, kind, sample, clocks):
@@ -226,19 +241,28 @@ class ConsoleState:
     def update_tasks(self, sample, clocks):
         return self.tasks.update(sample, clocks.sim, clocks.boot, self.future_tolerance_s)
 
+    def update_inventory(self, sample, clocks):
+        return self.inventory.update(sample, clocks.sim, clocks.boot, self.future_tolerance_s)
+
+    def update_fleet(self, snapshot, mode, clocks):
+        accepted = self.fleet.update(snapshot, clocks.sim, clocks.boot, self.future_tolerance_s)
+        if accepted and snapshot.valid:
+            self.operation.update(mode, clocks.sim, clocks.boot, self.future_tolerance_s)
+        return accepted
+
     # 화면 상태 dict 조립
     def build_state(self, clocks):
         tasks = judge(self.tasks, clocks, self.limits['tasks'], self.display_grace_s)
         robots = []
 
         for robot in self.robots:
-            items = {kind: judge(slot, clocks, self.limits[kind], self.display_grace_s)
+            items = {kind: judge(slot, clocks, self.limits[kind], 0. if kind == 'load' else self.display_grace_s)
                      for kind, slot in self.slots[robot['robot_id']].items()}
 
             mine = assignment(robot['robot_id'], tasks)
             robots.append(dict(robot, items=items, assignment=mine))
 
-        return {
+        output = {
             'schema': 1,
             'clock': {'sim': round(clocks.sim, 3), 'sim_valid': clocks.sim > 0.0},
             'robot_source': self.robot_source,
@@ -248,6 +272,17 @@ class ConsoleState:
             'no_source': ['/ax/fleet/mode', '/ax/fleet/holds', '/ax/fleet/failures/history',
                           '/ax/robot_<n>/load/state', 'FleetSnapshot.robots(RobotSummary)'],
         }
+        if self.inventory is not None:
+            output['inventory'] = judge(self.inventory, clocks, self.limits['inventory'], 0.)
+        if self.fleet is not None:
+            output['fleet'] = judge(self.fleet, clocks, self.limits['fleet'], 0.)
+            if output['fleet']['status'] == 'ok':
+                output['operation'] = judge(self.operation, clocks, self.limits['fleet'], 0.)
+            for source in ('/ax/fleet/mode', '/ax/fleet/holds', 'FleetSnapshot.robots(RobotSummary)'):
+                output['no_source'].remove(source)
+        if any('load' in row['items'] for row in robots):
+            output['no_source'].remove('/ax/robot_<n>/load/state')
+        return output
 
 
 # 로봇 배정: 작업 목록 표시가 정상일 때만 이 로봇이 낀 미종료 작업

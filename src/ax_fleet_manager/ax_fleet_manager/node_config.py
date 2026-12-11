@@ -115,15 +115,18 @@ def load_fixture(path):
     return fixture_id, list(registry.states.values())
 
 
-# 원장을 읽기 전용으로 열어 상태를 읽고 복원 규칙을 메모리에서만 적용한다
-def load_store_states(path):
+def open_snapshot_store(path):
     uri = Path(path).resolve().as_uri() + '?mode=ro'
 
     # 읽기 전용 URI 연결
     def connect(_path, **kwargs):
         return sqlite3.connect(uri, uri=True, **kwargs)
 
-    store = TaskStore(str(path), connect=connect, read_only=True)
+    return TaskStore(str(path), connect=connect, read_only=True, busy_timeout_s=.15)
+
+
+def read_snapshot_states(store):
+    store.db.execute('BEGIN')
     try:
         states = []
         for state in store.load_states():
@@ -131,6 +134,18 @@ def load_store_states(path):
             reconcile_dispatch_rows(restored, store.dispatch_rows(state.spec.task_id))
             states.append(restored)
 
+        store.db.execute('COMMIT')
         return states
+    except BaseException:
+        if store.db.in_transaction:
+            store.db.execute('ROLLBACK')
+        raise
+
+
+# 원장을 읽기 전용으로 열어 상태를 읽고 복원 규칙을 메모리에서만 적용한다
+def load_store_states(path):
+    store = open_snapshot_store(path)
+    try:
+        return read_snapshot_states(store)
     finally:
         store.close()

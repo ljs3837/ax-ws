@@ -7,13 +7,14 @@
 - 실패·취소·시간초과·미확정은 실행 억제(inhibit)로 남기며 잠금 해제·재시도·attempt 증가를 하지 않는다.
 """
 from dataclasses import dataclass, replace
+import math
 
 from . import group_model as gm
 from .group_events import (
     AssignRoles, CancelAcknowledged, CancelRequested, CommandIntent, Decision, DispatchFailed,
     DispatchReserved, DispatchSent, FailTerminate, GoalResponse, HoldApplied,
-    HoldReleaseRequested, ObservationReceived, RouteStaging, StartTask, StepResult, StoreFault,
-    TaskStatusSeen, Tick,
+    HoldReleaseRequested, ObservationReceived, OwnerHoldsObserved, RouteStaging, StartTask, StepResult, StoreFault,
+    StopAfterFailure, TaskStatusSeen, Tick,
 )
 
 
@@ -54,10 +55,12 @@ class _Context:
     """사건 하나를 처리하는 동안의 작업 공간(다음 상태·효과·사유)."""
 
     # 다음 상태 복사본과 시각을 보관한다
-    def __init__(self, state, now, limits):
+    def __init__(self, state, now, limits, *, source_pick_ready=True, dispatch_blocker=''):
         self.s = state
         self.now = now
         self.limits = limits
+        self.source_pick_ready = source_pick_ready
+        self.dispatch_blocker = dispatch_blocker
         self.effects = []
         self.reasons = []
 
@@ -268,7 +271,8 @@ def _gate(ctx, plan_step):
         return _lock_open(s, s.spec.source_transfer_id) and _both_stopped(ctx, anchor)
 
     if key == 'load_pick_and_stow':
-        return s.transfer_state == gm.TRANSFER_LOCKED and _both_stopped(ctx, anchor)
+        return (s.transfer_state == gm.TRANSFER_LOCKED and _both_stopped(ctx, anchor)
+                and ctx.source_pick_ready)
 
     if key == 'load_confirm':
         return s.transfer_state == gm.TRANSFER_IN_PROGRESS
@@ -327,7 +331,7 @@ def _blocked(ctx):
         return 'CANCEL_REQUESTED'
     if not ctx.now.time_valid:
         return 'TIME_INVALID'
-    return None
+    return ctx.dispatch_blocker or None
 
 
 # 단계 하나의 명령 의도를 만들고 단계 기록을 INTENDED로 바꾼다
@@ -345,6 +349,7 @@ def _emit(ctx, plan_step):
         kind=kind, task_id=s.spec.task_id, step_key=plan_step.step_key,
         operation=plan_step.operation, robot_id=args['robot_id'],
         peer_robot_id=args['peer_robot_id'], execution=execution, args=args,
+        robot_role=plan_step.robot_role,
         args_digest=gm.args_digest({'execution': execution, 'args': args})))
 
     # 적재·하역 의도를 원장에 남기는 순간부터 인계는 진행 중(전송 전에 더 강한 잠금)
@@ -406,7 +411,7 @@ def _cancel_completion(ctx):
             ctx.reason('CANCEL_WAITING_FOR_STOP')
             return
 
-    s.task_state = gm.TASK_CANCELED
+    s.task_state = gm.TASK_FAILED if s.failure_event_id else gm.TASK_CANCELED
 
 
 # 단계의 결과 대기 상한(s): 주행은 navigation_result_timeout_s, 나머지는 result_timeout_s
@@ -522,7 +527,7 @@ def _check_confirm_result(ctx, run, plan_step):
 def _on_result(ctx, event):
     s = ctx.s
     run = _step_by_uuid(s, event.goal_uuid)
-    if run is None and event.execution_id:
+    if run is None and not event.goal_uuid and event.execution_id:
         candidate = _step_by_execution(s, event.execution_id)
         if (candidate is not None and candidate.goal_uuid
                 and gm.step_by_key(s.spec, candidate.step_key).operation == 'NAVIGATE_TO'):
@@ -530,6 +535,9 @@ def _on_result(ctx, event):
 
     if run is None:
         ctx.reason('UNBOUND_RESULT')
+        return
+    if event.execution_id and event.execution_id != run.execution_id:
+        ctx.reason('RESULT_EXECUTION_MISMATCH')
         return
 
     if event.robot_id != _robot_of(s, run.step_key):
@@ -671,6 +679,7 @@ def _on_cancel(ctx):
                 kind='CANCEL', task_id=s.spec.task_id, step_key=run.step_key,
                 operation=plan_step.operation, robot_id=args['robot_id'],
                 peer_robot_id=args['peer_robot_id'], execution=execution, args=args,
+                robot_role=plan_step.robot_role,
                 args_digest=gm.args_digest({'execution': execution, 'args': args}),
                 goal_uuid=run.goal_uuid))
 
@@ -700,10 +709,15 @@ def _dispatch_event(ctx, event):
         if run is None or run.status not in ('INTENDED', 'STAGING') or not event.goal_uuid:
             ctx.reason('RESERVE_MISMATCH')
         else:
+            was_staging = run.status == 'STAGING'
             run.status = 'RESERVED'
             run.goal_uuid = event.goal_uuid
             run.sent_boottime_s = ctx.now.boottime_s
             run.sent_sim_s = ctx.now.sim_time_s
+            elapsed = event.corridor_wait_s
+            if (was_staging and type(elapsed) in (int, float) and math.isfinite(elapsed)
+                    and elapsed >= 0):
+                run.corridor_wait_s = elapsed
             mark_lock_reserved(s, run.step_key)
 
     elif isinstance(event, DispatchSent):
@@ -772,8 +786,27 @@ def _dispatch_event(ctx, event):
     elif isinstance(event, HoldReleaseRequested):
         ctx.reason('HOLD_RELEASE_UNSUPPORTED')
 
+    elif isinstance(event, OwnerHoldsObserved):
+        active = set(event.active)
+        released = set(event.released) - active
+        remaining = (set(s.hold_ids) | active) - released
+        if len(remaining) > ctx.limits.max_hold_ids:
+            ctx.inhibit('HOLD_LIMIT')
+        else:
+            s.hold_ids = sorted(remaining)
+
     elif isinstance(event, CancelRequested):
         _on_cancel(ctx)
+
+    elif isinstance(event, StopAfterFailure):
+        if (s.task_state == gm.TASK_RUNNING and not s.cancel_requested and s.inhibit
+                and gm.ID_PATTERN.fullmatch(event.failure_event_id)
+                and any(run.status in ('FAILED', 'CANCELED') and run.result_provenance == gm.PROVENANCE_LIVE
+                        for run in s.steps.values())):
+            s.failure_event_id = event.failure_event_id
+            _on_cancel(ctx)
+        else:
+            ctx.reason('FAILURE_STOP_NOT_ADMITTED')
 
     elif isinstance(event, CancelAcknowledged):
         ctx.reason('CANCEL_ACK_RECORDED')
@@ -804,8 +837,9 @@ def _dispatch_event(ctx, event):
 
 
 # 사건 하나를 적용해 다음 상태·명령 의도·사유를 돌려준다
-def apply_event(state, event, now, limits=EngineLimits()):
-    ctx = _Context(state.copy(), now, limits)
+def apply_event(state, event, now, limits=EngineLimits(), *, source_pick_ready=True, dispatch_blocker=''):
+    ctx = _Context(state.copy(), now, limits, source_pick_ready=source_pick_ready,
+                   dispatch_blocker=dispatch_blocker)
     s = ctx.s
 
     # sim time 역행은 지속 차단(리셋 등은 실제 상대 재대조 전까지 해제하지 않음)

@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 import math
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -11,7 +12,7 @@ from uuid import uuid4
 from ax_interfaces.msg import (
     ActuationState, AgentDecision, AgentPlan, AgentProposal, AgentReasoningState,
     AgentReceiveState, AgentReceiveStateList,
-    BudgetGrant, CandidateSetList, CorridorStateList, FleetSnapshot, GroupTaskList, GroupTaskStatus,
+    BudgetGrant, CandidateSetList, CorridorStateList, FailureEvent, FleetSnapshot, GroupTaskList, GroupTaskStatus,
     InventorySnapshot, LoadState, LocalizationHealth, OperationMode, RobotSummary, SafetyState,
 )
 from ax_e1.planning import validate_draft
@@ -40,14 +41,32 @@ class AdvisoryFleet(Node):
         self.team_id = self.declare_parameter('team_id', 'team_1').value
         configured_mode = self.declare_parameter('agent_mode', 'advisory').value
         choices = {'off': OperationMode.OFF, 'advisory': OperationMode.ADVISORY}
+        requested_assisted = self.declare_parameter('enable_development_assisted', False).value
+        self.assisted_enabled = (requested_assisted and self.get_parameter('use_sim_time').value
+                                 and os.environ.get('ROS_SECURITY_ENABLE', '').lower() == 'true'
+                                 and os.environ.get('ROS_SECURITY_STRATEGY') == 'Enforce'
+                                 and os.environ.get('ROS_SECURITY_ENCLAVE_OVERRIDE') == '/ax/team_sim/d4')
+        if requested_assisted and not self.assisted_enabled:
+            raise ValueError('Development ASSISTED requires authenticated Gazebo D4')
+        if self.assisted_enabled:
+            choices['assisted'] = OperationMode.ASSISTED
+        self.allowed_modes = set(choices.values())
         if configured_mode not in choices:
-            raise ValueError('The development Agent mode is off or advisory')
+            raise ValueError('The configured development Agent mode is unavailable')
         self.agent_mode = choices[configured_mode]
         self.predicates = json.loads(self.declare_parameter('predicates_json', '{}').value)
         database = self.declare_parameter('database', '').value
         store = self.declare_parameter('d2_store', '').value
+        enable_spare = self.declare_parameter('enable_development_spare', False).value
+        if enable_spare and (not store or not self.get_parameter('use_sim_time').value
+                or os.environ.get('ROS_SECURITY_ENABLE', '').lower() != 'true'
+                or os.environ.get('ROS_SECURITY_STRATEGY') != 'Enforce'
+                or os.environ.get('ROS_SECURITY_ENCLAVE_OVERRIDE') != '/ax/team_sim/d4'):
+            raise ValueError('Development spare exchange requires authenticated Gazebo D4 and the task ledger')
         corridor_store = self.declare_parameter('d3_store', '').value
         budget_store = self.declare_parameter('budget_store', '').value
+        if enable_spare and (not budget_store or not Path(budget_store).is_file()):
+            raise ValueError('Development spare exchange needs an existing development D4 budget ledger')
         self.task_db = Path(store).resolve().as_uri() + '?mode=ro' if store else None
         if not database or not task_topic.startswith('/ax/dev/'):
             raise ValueError('The advisory fleet requires a database and a development task topic')
@@ -86,7 +105,7 @@ class AdvisoryFleet(Node):
         if budget_store:
             from .w5_policy import W5PolicyLedger
 
-            self.policy = W5PolicyLedger(budget_store, read_only=True)
+            self.policy = W5PolicyLedger(budget_store, read_only=not enable_spare)
         self.snapshot_pub = self.create_publisher(FleetSnapshot, ROOT + '/snapshot', STATE)
         self.receiver_pub = self.create_publisher(AgentReceiveStateList, ROOT + '/receive_state', STATE)
         self.decision_pub = self.create_publisher(AgentDecision, ROOT + '/decision', EVENT)
@@ -113,6 +132,10 @@ class AdvisoryFleet(Node):
         self.create_service(SetOperationMode, ROOT + '/set_mode', self.set_mode)
         if self.policy is not None:
             self.create_service(QueryBudget, ROOT + '/query_budget', self.query_budget)
+        if enable_spare:
+            from .development_spare import DevelopmentSpareAuthority
+
+            self.spare_authority = DevelopmentSpareAuthority(self)
         self.steady = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(1., self.publish, clock=self.steady)
 
@@ -132,7 +155,7 @@ class AdvisoryFleet(Node):
             else:
                 response.reason_code = 'DUPLICATE_REQUEST'
             return response
-        allowed = request.mode in (OperationMode.OFF, OperationMode.ADVISORY)
+        allowed = request.mode in self.allowed_modes
         reason = 'OK' if allowed else 'PERMISSION_DENIED'
         changed = allowed and request.mode != self.agent_mode
         with self.db:
@@ -219,6 +242,7 @@ class AdvisoryFleet(Node):
         inventory.pop('meta', None)
         digest = json.dumps((sources, robots, [message_to_ordereddict(row) for row in snapshot.tasks],
                              inventory, [message_to_ordereddict(row) for row in snapshot.corridors],
+                             [row.failure_event_id for row in snapshot.open_failures],
                              snapshot.mode.mode, snapshot.mode.system_state, snapshot.missing_sources),
                             sort_keys=True, separators=(',', ':'))
         row = self.db.execute('SELECT id, digest FROM snapshots ORDER BY id DESC LIMIT 1').fetchone()
@@ -248,13 +272,16 @@ class AdvisoryFleet(Node):
                 selected.append(message)
                 setattr(snapshot, field, getattr(message, member) if member else message)
         normal = True
-        assignment_ids = self.assignments()
+        ledger_rows = self.task_rows()
+        assignment_ids = self.assignments(ledger_rows)
+        snapshot.open_failures = self.recovery_failures(ledger_rows)
         for robot in self.robots:
             arm = robot in ARM_ROBOTS
             record = RobotSummary(robot_id=robot, role='MANIPULATOR' if arm else 'TRANSPORTER',
-                                  load_applicable=not arm)
-            assigned = [task for task in snapshot.tasks if task.state in
-                        (GroupTaskStatus.ASSIGNED, GroupTaskStatus.RUNNING) and robot in
+                                  capabilities=['SUCTION_PICK' if arm else 'CARRY'], load_applicable=not arm)
+            assigned = [task for task in snapshot.tasks if (task.state in
+                        (GroupTaskStatus.ASSIGNED, GroupTaskStatus.RUNNING) or task.transfer_state not in
+                        (GroupTaskStatus.TRANSFER_NONE, GroupTaskStatus.TRANSFER_UNLOCKED)) and robot in
                         (task.manipulator_robot_id, task.transporter_robot_id)]
             for kind, ttl, schema, status in (('safety', .5, 1, 'level'),
                                                ('actuation', .3, 2, 'state'),
@@ -279,11 +306,19 @@ class AdvisoryFleet(Node):
                     selected.append(candidates)
                     if candidates.robot_id == robot:
                         snapshot.candidate_sets.extend(candidates.candidate_sets)
-            if len(assigned) == 1:
+            if assigned:
                 record.availability = 'BUSY'
+            if len(assigned) == 1:
                 record.assignment_generation = assigned[0].assignment_generation
                 record.assignment_id = assignment_ids.get(
                     (assigned[0].task_id, record.assignment_generation, robot), '')
+            if (not assigned and record.safety_meta.valid and record.actuation_meta.valid
+                    and record.localization_meta.valid
+                    and record.safety_level in (SafetyState.CLEAR, SafetyState.SLOWDOWN_REQUIRED)
+                    and record.actuation_state == ActuationState.STOPPED
+                    and record.localization_state == LocalizationHealth.OK
+                    and (arm or record.load_meta.valid and record.load_state == LoadState.EMPTY)):
+                record.availability = 'AVAILABLE'
             snapshot.robots.append(record)
 
         snapshot.mode.mode = self.agent_mode
@@ -317,30 +352,63 @@ class AdvisoryFleet(Node):
             scoped.candidate_sets = [item for item in snapshot.candidate_sets
                                      if item.robot_id == robot and item.object_id in objects]
             scoped.holds = [hold for hold in snapshot.holds if robot in hold.scope_robot_ids]
-            scoped.open_failures = []
+            scoped.open_failures = [event for event in snapshot.open_failures if event.robot_id == robot]
             publisher.publish(scoped)
+        receiver_state = {OperationMode.OFF: AgentReceiveState.UNKNOWN,
+                          OperationMode.ADVISORY: AgentReceiveState.RECOVERY_SHADOW,
+                          OperationMode.ASSISTED: AgentReceiveState.ACTIVE}[self.agent_mode]
         self.receiver_pub.publish(AgentReceiveStateList(meta=meta, agents=[
             AgentReceiveState(sender_agent_id=agent, agent_receive_generation=self.generation,
-                              state=(AgentReceiveState.RECOVERY_SHADOW if self.agent_mode == OperationMode.ADVISORY
-                                     else AgentReceiveState.UNKNOWN))
+                              state=receiver_state)
             for agent in (AGENT, *('agent_' + robot for robot in self.robots))]))
 
-    def assignments(self):
+    def task_rows(self):
         if not self.task_db:
-            return {}
+            return []
         from contextlib import closing
-        found = {}
         try:
             with closing(sqlite3.connect(self.task_db, uri=True, timeout=.1)) as db:
-                for task_id, raw in db.execute('SELECT task_id, state_json FROM tasks'):
-                    assignment = json.loads(raw).get('assignment')
-                    if assignment:
-                        for key in ('manipulator_robot_id', 'transporter_robot_id'):
-                            found[task_id, assignment['assignment_generation'], assignment[key]] = (
-                                assignment['assignment_id'])
-        except (sqlite3.Error, ValueError, KeyError):
-            return {}
+                return [json.loads(raw) for raw, in db.execute('SELECT state_json FROM tasks')]
+        except (sqlite3.Error, ValueError):
+            return []
+
+    def assignments(self, rows=None):
+        rows = self.task_rows() if rows is None else rows
+        found = {}
+        for state in rows:
+            assignment = state.get('assignment')
+            if assignment:
+                for key in ('manipulator_robot_id', 'transporter_robot_id'):
+                    found[state['spec']['task_id'], assignment['assignment_generation'], assignment[key]] = (
+                        assignment['assignment_id'])
         return found
+
+    def recovery_failures(self, rows):
+        failures = []
+        for state in rows:
+            spec, assignment = state['spec'], state.get('assignment')
+            if (spec['team_id'] != self.team_id or state['task_state'] != GroupTaskStatus.FAILED
+                    or not state['failure_event_id'] or not assignment
+                    or not (state.get('object_isolated') or state['transfer_state'] not in
+                            (GroupTaskStatus.TRANSFER_NONE, GroupTaskStatus.TRANSFER_UNLOCKED))):
+                continue
+            failures_for_task = [(run['finished_sim_s'], step) for step in spec['steps']
+                                 for run in (state['steps'][step['step_key']],)
+                                 if run['status'] == 'FAILED' and run.get('result_provenance') == 'LIVE'
+                                 and run['finished_sim_s'] >= 0.]
+            if not failures_for_task:
+                continue
+            occurred, step = min(failures_for_task, key=lambda item: item[0])
+            seconds, nanoseconds = divmod(round(occurred * 1e9), 10**9)
+            robot = assignment['manipulator_robot_id' if step['robot_role'] == 'MANIPULATOR'
+                               else 'transporter_robot_id']
+            event = FailureEvent(failure_event_id=state['failure_event_id'], owner_domain='D',
+                                 code='RECOVERY_UNSUPPORTED', classification=FailureEvent.CLASSIFIED,
+                                 task_id=spec['task_id'], object_id=spec['object_id'], robot_id=robot,
+                                 post_review_required=True, detail='Isolated object or unreleased handoff')
+            event.occurred_at.sec, event.occurred_at.nanosec = seconds, nanoseconds
+            failures.append(event)
+        return failures[-32:]
 
     def on_proposal(self, robot, proposal):
         if (proposal.sender_agent_id != 'agent_' + robot or not proposal.proposal_id
@@ -389,13 +457,18 @@ class AdvisoryFleet(Node):
                 evidence = f'state:{meta.source_id}:{meta.source_session_id}:{meta.revision}'
                 if list(proposal.evidence_state_ids) != [evidence]:
                     reason = 'EVIDENCE_MISMATCH'
-        decision = AgentDecision.RECORDED_ONLY if reason == 'MODE_RECORD_ONLY' else AgentDecision.REJECTED
+        if (reason == 'MODE_RECORD_ONLY' and self.agent_mode == OperationMode.ASSISTED and manipulator):
+            decision, reason = AgentDecision.ACCEPTED, 'OK'
+        else:
+            decision = AgentDecision.RECORDED_ONLY if reason == 'MODE_RECORD_ONLY' else AgentDecision.REJECTED
         body = json.dumps(message_to_ordereddict(proposal), sort_keys=True)
         row = self.db.execute('SELECT body, decision, reason FROM proposals WHERE id=?',
                               (proposal.proposal_id,)).fetchone()
         if row:
-            decision, reason = (row[1], row[2]) if row[0] == body else (
-                AgentDecision.REJECTED, 'EVIDENCE_MISMATCH')
+            if row[0] != body:
+                decision, reason = AgentDecision.REJECTED, 'EVIDENCE_MISMATCH'
+            elif decision != AgentDecision.REJECTED:
+                decision, reason = row[1], row[2]
         else:
             with self.db:
                 self.db.execute('INSERT INTO proposals VALUES (?, ?, ?, ?)',
@@ -463,12 +536,17 @@ class AdvisoryFleet(Node):
                                     steps=[message_to_ordereddict(step) for step in plan.steps]), context)
             except (ValueError, ValidationError):
                 reason = 'EVIDENCE_MISMATCH'
-        decision = AgentDecision.RECORDED_ONLY if reason == 'MODE_RECORD_ONLY' else AgentDecision.REJECTED
+        if reason == 'MODE_RECORD_ONLY' and self.agent_mode == OperationMode.ASSISTED:
+            decision, reason = AgentDecision.ACCEPTED, 'OK'
+        else:
+            decision = AgentDecision.RECORDED_ONLY if reason == 'MODE_RECORD_ONLY' else AgentDecision.REJECTED
         body = json.dumps(message_to_ordereddict(plan), sort_keys=True)
         old = self.db.execute('SELECT body, decision, reason FROM plans WHERE id=?', (plan.plan_id,)).fetchone()
         if old:
-            decision, reason = (old[1], old[2]) if old[0] == body else (
-                AgentDecision.REJECTED, 'EVIDENCE_MISMATCH')
+            if old[0] != body:
+                decision, reason = AgentDecision.REJECTED, 'EVIDENCE_MISMATCH'
+            elif decision != AgentDecision.REJECTED:
+                decision, reason = old[1], old[2]
         else:
             with self.db:
                 self.db.execute('INSERT INTO plans VALUES (?, ?, ?, ?)', (plan.plan_id, body, decision, reason))

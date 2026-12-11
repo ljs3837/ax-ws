@@ -51,6 +51,7 @@ Gazebo를 `AX_SIM_LAZY_CAMERAS=true`로 실행하고 B1에 `lazy_rgb:=true`를 �
 RGB-D 동기화와 깊이 진단은 계속 실행한다.
 
 팔 RGB-D는 `lazy_arm_rgbd:=true`로 요청 기반 처리를 선택할 수 있다.
+전면 RGB-D도 `lazy_front_rgbd:=true`로 요청 기반 처리를 선택할 수 있다. 전면 RGB·Depth·점군 출력의 구독 수를 기준으로 입력 구독을 활성화한다.
 팔 카메라의 처리 컬러 영상, 깊이, 카메라 보정 또는 점군에 구독자가 생기면
 세 가지 원본 입력을 함께 연결한다. Gazebo의 카메라 중계도 요청 기반이어야
 구독이 없는 동안 렌더링 부하를 줄일 수 있다.
@@ -70,6 +71,10 @@ C1 RGB-D 런치의 기본 신뢰도 기준은 `0.60`이다. 비교 시험에서 
 CUDA 추론을 비교할 때는 `bash tools/setup_vision.sh cuda`로 별도 환경을 만든다.
 ROS 환경을 불러온 뒤 `.venv-vision-cuda/bin/activate`를 source하고, C1 런치에
 `device:=cuda:0`을 넘긴다. 기본 실행 장치는 `cpu`다.
+
+현재 창고의 갈색 상자를 새 수집 대상으로 지정하려면 `tools/collect_box_dataset.py`에 `--box-entity sample_fit_medium_01`을 준다.
+빨간 상자를 오탐 사례에 포함하려면 같은 명령에 `--negative-entity sample_reject_wide_01`을 추가한다.
+`tools/evaluate_box_operating_points.py`는 학습·검증 영상과 겹치지 않는 평가 분할에서 신뢰도별 오탐·미탐과 추론 시간 p95를 기록한다.
 
 C2의 `camera`·`camera_frame`을 같은 카메라로 맞추고 `detection_topic:=perception/detections`를
 설정한다. 검출은 B1 컬러 영상의 원본 stamp와 optical frame을 유지한다. 클래스 검출은 작업의

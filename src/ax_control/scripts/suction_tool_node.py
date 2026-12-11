@@ -37,11 +37,16 @@ attached는 원시 신호이며 보유 판정은 C4 담당이다. 압력값을 �
 - A3 확인 거절 사유: 무응답(서비스 미준비·0.5 s 무응답)은 A3_LEASE_TIMEOUT, A3 거절은 A3가 준 사유 그대로
   (빈 사유면 LEASE_EXPIRED), 허용 뒤 기한 경과는 LEASE_EXPIRED(계약 D-13, A4와 같음).
 - 플러그인이 보고한 실패 원인(too_far 등)은 아직 attach_state로 전달하지 않는다.
-- responses 기록은 프로세스가 끝나면 사라지고 크기 제한도 없다.
+- `command_journal_file`로 재시작 이후에도 명령 ID를 유지한다. 비우면 해당 프로세스의 메모리 원장을 쓴다.
+- 기록 도중 중단되면 같은 ID를 재전송해도 물리 명령을 다시 전달하지 않는다.
 """
 
 import hashlib
+import json
 import math
+from pathlib import Path
+import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -49,11 +54,12 @@ import uuid
 import rclpy
 from ax_interfaces.msg import ActuationState, AttachState
 from ax_interfaces.srv import CheckCommandLease, ToolCommand
-from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
 from std_msgs.msg import String
 
 # 계약 D-05의 구동 상태·부착 신호 만료 시간(s)
@@ -74,6 +80,10 @@ REASON_LEASE_NO_RESPONSE = "A3_LEASE_TIMEOUT"
 REASON_LEASE_EXPIRED = "LEASE_EXPIRED"
 REASON_DUPLICATE = "DUPLICATE_REQUEST"
 REASON_INVALID = "AUTHORITY_INVALID"
+REASON_UNCERTAIN = "LEASE_RESYNC_UNCERTAIN"
+REASON_ACCEPT_RECORD_MISSING = "A3_RECORD_FAILED"
+COMMAND_ID = re.compile(r'[A-Za-z0-9_\-.:@]{1,128}')
+GOAL_ID = re.compile(r'[0-9a-f]{32}')
 
 
 # 부팅 이후 단조 시각을 돌려준다. 계약의 무수신 시간·기한 계산 기준이다
@@ -89,11 +99,11 @@ def command_digest(request):
         request.execution_id,
         request.goal_id,
         request.object_id,
-        str(request.lease_generation),
-        str(request.command),
+        request.lease_generation,
+        request.command,
     ]
 
-    return hashlib.sha256("|".join(fields).encode("utf-8")).hexdigest()
+    return hashlib.sha256(json.dumps(fields, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
 # 상태 Topic용 QoS를 만든다
@@ -111,8 +121,9 @@ def state_qos():
 # valid=false는 받아서 무효 상태로 덮어쓴다(fail-closed). 미래 stamp는 여기서 거르지 않는다.
 class ActuationScreen:
     # 자기 로봇 이름과 세션 추적 상태를 준비한다
-    def __init__(self, robot_id):
+    def __init__(self, robot_id, expected_source=''):
         self.robot_id = robot_id
+        self.expected_source = expected_source
         self.session = None
         self.revision = 0
         self.stamp = 0.0
@@ -132,6 +143,8 @@ class ActuationScreen:
 
         if meta.source_id == "" or meta.source_session_id == "":
             return "SOURCE_EMPTY"
+        if self.expected_source and meta.source_id != self.expected_source:
+            return "SOURCE_MISMATCH"
 
         if meta.revision == 0:
             return "REVISION_ZERO"
@@ -159,6 +172,32 @@ class ActuationScreen:
         return ""
 
 
+class ToolCommandJournal:
+    """Record a command before making its one physical forwarding attempt."""
+
+    def __init__(self, filename):
+        path = Path(filename).expanduser().resolve() if filename else ':memory:'
+        self.db = sqlite3.connect(path, isolation_level=None, timeout=.15, check_same_thread=False)
+        self.db.execute('PRAGMA synchronous=FULL')
+        self.db.execute('''CREATE TABLE IF NOT EXISTS tool_commands (
+            id TEXT PRIMARY KEY, digest TEXT NOT NULL, accepted INTEGER NOT NULL, reason TEXT NOT NULL)''')
+
+    def reserve(self, identifier, digest):
+        inserted = self.db.execute('INSERT OR IGNORE INTO tool_commands VALUES (?, ?, 0, ?)',
+                                   (identifier, digest, REASON_UNCERTAIN)).rowcount
+        if inserted:
+            return None
+        saved_digest, accepted, reason = self.db.execute(
+            'SELECT digest, accepted, reason FROM tool_commands WHERE id=?', (identifier,)).fetchone()
+        if saved_digest != digest:
+            return False, REASON_DUPLICATE
+        return bool(accepted), reason
+
+    def finish(self, identifier, accepted, reason):
+        self.db.execute('UPDATE tool_commands SET accepted=?, reason=? WHERE id=?',
+                        (int(accepted), reason, identifier))
+
+
 # 공구 명령 수락 조건 확인과 부착 상태 발행을 맡는 노드
 # 서비스 콜백이 A3 응답을 기다리는 동안 다른 콜백이 돌아야 해서 MultiThreadedExecutor로 실행한다.
 class SuctionToolNode(Node):
@@ -168,26 +207,29 @@ class SuctionToolNode(Node):
 
         self.declare_parameter("robot_id", "robot_1")
         self.declare_parameter("tool_id", "epick")
+        journal_file = self.declare_parameter('command_journal_file', '').value
+        actuation_source = self.declare_parameter('actuation_source_id', '').value
+        self.require_plugin_stamp = self.declare_parameter('require_plugin_stamp', False).value
 
         self.robot_id = self.get_parameter("robot_id").value
         self.tool_id = self.get_parameter("tool_id").value
 
         namespace = f"/ax/{self.robot_id}"
 
-        # 서비스 처리 중 A3 응답을 받아야 해서 재진입 가능한 콜백 그룹에 묶는다.
-        group = ReentrantCallbackGroup()
+        # 명령은 직렬화하고 A3 응답은 다른 콜백 그룹에서 처리한다.
+        command_group, lease_group = MutuallyExclusiveCallbackGroup(), ReentrantCallbackGroup()
 
         # 콜백이 여러 스레드에서 돌기 때문에 아래 공유 상태는 lock으로 보호한다.
         self.lock = threading.Lock()
 
-        # request_id → (digest, 수락 여부, 사유). 재전송에 같은 응답을 주기 위한 기록이다.
-        self.responses = {}
+        self.journal = ToolCommandJournal(journal_file)
+        self.command_deadline = 0.
 
         self.actuation = None
         self.actuation_received = None
 
         # Schema 2 수신 검사와 거부 로그 억제용 직전 사유
-        self.actuation_screen = ActuationScreen(self.robot_id)
+        self.actuation_screen = ActuationScreen(self.robot_id, actuation_source)
         self.actuation_reject_reason = ""
 
         # arm_allowed 평가 시 미래 stamp로 거절한 횟수(교차 프로세스 /clock 지연 관측용)
@@ -198,6 +240,8 @@ class SuctionToolNode(Node):
         self.attached = False
         self.object_id = ""
         self.plugin_received = None
+        self.plugin_stamp_ns = 0
+        self.last_ros_ns = 0
 
         # StateMeta용 값. 프로세스마다 새 세션이고 상태가 바뀔 때마다 revision이 오른다.
         self.session_id = uuid.uuid4().hex
@@ -220,7 +264,7 @@ class SuctionToolNode(Node):
             String,
             f"{namespace}/tool/gz_state",
             self.on_plugin_state,
-            10,
+            1,
         )
 
         self.create_subscription(
@@ -233,14 +277,14 @@ class SuctionToolNode(Node):
         self.lease_client = self.create_client(
             CheckCommandLease,
             f"{namespace}/executor/lease/check_command",
-            callback_group=group,
+            callback_group=lease_group,
         )
 
         self.create_service(
             ToolCommand,
             f"{namespace}/manipulation/tool_command",
             self.on_tool_command,
-            callback_group=group,
+            callback_group=command_group,
         )
 
         # 재발행 주기는 /clock 정지·시스템 시계 역행과 무관하게 STEADY로 돌리고, stamp는 ROS(sim) 시간을 유지한다.
@@ -249,28 +293,64 @@ class SuctionToolNode(Node):
 
     # 플러그인이 보고한 실제 연결 상태를 저장한다
     def on_plugin_state(self, message):
-        # 형식: "<0|1> <물체 또는 -> <사건>". 형식이 맞지 않으면 이전 값을 유지한다.
+        # 새 플러그인은 마지막 필드에 측정 시각을 기록한다.
         fields = message.data.split()
 
-        if len(fields) < 2:
+        if len(fields) < 2 or fields[0] not in ('0', '1') or (fields[0] == '1' and fields[1] == '-'):
             return
 
+        if len(fields) == 4:
+            try:
+                stamp = int(fields[3])
+            except ValueError:
+                return
+        elif self.require_plugin_stamp:
+            return
+        else:
+            stamp = None
+
         with self.lock:
+            ros_now = self.get_clock().now().nanoseconds
+            if stamp is None:
+                stamp = ros_now
+            if not 0 < stamp < 2**63:
+                return
+            self._track_ros_clock(ros_now)
+            if stamp <= self.plugin_stamp_ns or stamp - ros_now > 50_000_000:
+                return
             self.attached = fields[0] == "1"
             self.object_id = fields[1] if self.attached else ""
             self.plugin_received = boottime_seconds()
+            self.plugin_stamp_ns = stamp
+
+    def _track_ros_clock(self, ros_now):
+        if ros_now < self.last_ros_ns:
+            self.plugin_received = None
+            self.plugin_stamp_ns = 0
+            self.actuation = None
+            self.actuation_received = None
+            self.actuation_screen.stamp = 0.
+            self.command_deadline = 0.
+            self.session_id = uuid.uuid4().hex
+            self.revision = 0
+            self.last_published = None
+        self.last_ros_ns = ros_now
 
     # A4 구동 상태를 검사해 수용한 메시지만 수신 시각과 함께 저장한다
     # 거부 메시지는 만료를 늦추지 않는다. 로그는 사유가 바뀔 때만 남긴다.
     def on_actuation(self, message):
         with self.lock:
+            self._track_ros_clock(self.get_clock().now().nanoseconds)
+            stamp_before = self.actuation_screen.session, self.actuation_screen.stamp
             reason = self.actuation_screen.check(message)
             previous = self.actuation_reject_reason
             self.actuation_reject_reason = reason
 
-            if reason == "":
+            same_stamp = stamp_before == (self.actuation_screen.session, self.actuation_screen.stamp)
+            if reason == "" and (not same_stamp or not message.meta.valid or not message.arm_allowed):
                 self.actuation = message
-                self.actuation_received = boottime_seconds()
+                if not same_stamp:
+                    self.actuation_received = boottime_seconds()
 
         # 20 Hz 수신이라 사유 변화 시점에만 기록한다.
         if reason != previous:
@@ -287,8 +367,12 @@ class SuctionToolNode(Node):
     # 허가는 arm_allowed만 본다. STOPPED는 정지 상태일 뿐 허가가 아니다.
     def arm_allowed(self):
         with self.lock:
-            state = self.actuation
-            received = self.actuation_received
+            return self._arm_allowed()
+
+    def _arm_allowed(self):
+        now_ns = self.get_clock().now().nanoseconds
+        self._track_ros_clock(now_ns)
+        state, received = self.actuation, self.actuation_received
 
         # 계약상 무효·미수신·만료는 모두 허용이 아니다.
         if state is None or not state.meta.valid:
@@ -298,12 +382,12 @@ class SuctionToolNode(Node):
             return False
 
         # 무수신 시간은 단조 시각, 표본 나이는 sim time으로 둘 다 본다.
-        if boottime_seconds() - received > STATE_EXPIRY_SECONDS:
+        if not 0 <= boottime_seconds() - received <= STATE_EXPIRY_SECONDS:
             return False
 
         stamp = state.meta.header.stamp
         sample_time = stamp.sec + stamp.nanosec / 1e9
-        now = self.get_clock().now().nanoseconds / 1e9
+        now = now_ns / 1e9
         age = now - sample_time
 
         if not math.isfinite(age) or age > STATE_EXPIRY_SECONDS:
@@ -313,19 +397,15 @@ class SuctionToolNode(Node):
         future = age < 0.0
 
         # 서비스 콜백이 여러 스레드에서 부르므로 집계는 lock 안에서 한다.
-        with self.lock:
-            changed = future != self.future_stamp_last
-            self.future_stamp_last = future
-
-            if future:
-                self.future_stamp_denials += 1
-
-            denials = self.future_stamp_denials
+        changed = future != self.future_stamp_last
+        self.future_stamp_last = future
+        if future:
+            self.future_stamp_denials += 1
 
         # 거절 상태로 바뀌는 순간에만 기록한다.
         if future and changed:
             self.get_logger().warn(
-                f"ActuationState 미래 stamp로 거절 (나이 {age:.4f} s, 누적 {denials})"
+                f"ActuationState 미래 stamp로 거절 (나이 {age:.4f} s, 누적 {self.future_stamp_denials})"
             )
 
         if future:
@@ -354,31 +434,47 @@ class SuctionToolNode(Node):
 
         # 서비스 콜백 안이라 spin을 호출할 수 없어 Event로 응답을 기다린다.
         done = threading.Event()
-        future = self.lease_client.call_async(lease)
+        try:
+            future = self.lease_client.call_async(lease)
+        except RuntimeError:
+            return False, REASON_LEASE_NO_RESPONSE
         future.add_done_callback(lambda _: done.set())
 
         if not done.wait(LEASE_TIMEOUT_SECONDS):
+            try:
+                self.lease_client.remove_pending_request(future)
+            except KeyError:
+                pass
             future.cancel()
 
             return False, REASON_LEASE_NO_RESPONSE
 
-        response = future.result()
+        try:
+            response = future.result()
+        except RuntimeError:
+            return False, REASON_LEASE_NO_RESPONSE
+        if response is None:
+            return False, REASON_LEASE_NO_RESPONSE
 
         # A3 거절 사유는 그대로 전달한다. 빈 사유는 호출자가 구분할 수 있게 LEASE_EXPIRED로 채운다.
         if not response.allowed:
             return False, response.reason_code or REASON_LEASE_EXPIRED
+        if getattr(response, 'accept_record_id', None) == '':
+            return False, REASON_ACCEPT_RECORD_MISSING
 
         # 기한은 응답 수신이 아니라 최초 송신 시각부터 계산한다.
-        if boottime_seconds() > first_sent + response.valid_for_s:
+        lifetime = response.valid_for_s
+        if not math.isfinite(lifetime) or lifetime <= 0 or boottime_seconds() >= first_sent + lifetime:
             return False, REASON_LEASE_EXPIRED
-
+        self.command_deadline = first_sent + lifetime
         return True, ""
 
     # 플러그인에 보낼 명령 문자열을 만든다
     def plugin_command(self, request):
         action = "attach" if request.command == ToolCommand.Request.ATTACH else "release"
-
-        return f"{action} {request.object_id}"
+        expires = int(self.command_deadline * 1e9)
+        sent = self.get_clock().now().nanoseconds
+        return f"{action} {request.object_id} {expires} {sent}"
 
     # 수락 조건을 순서대로 확인해 (수락 여부, 사유)를 돌려준다
     def evaluate(self, request, digest, first_sent):
@@ -388,8 +484,11 @@ class SuctionToolNode(Node):
         valid = (
             request.command in commands
             and request.robot_id == self.robot_id
+            and COMMAND_ID.fullmatch(request.execution_id) is not None
+            and GOAL_ID.fullmatch(request.goal_id) is not None
+            and request.lease_generation > 0
             and request.object_id != ""
-            and " " not in request.object_id
+            and not any(character.isspace() for character in request.object_id)
         )
 
         if not valid:
@@ -414,65 +513,62 @@ class SuctionToolNode(Node):
     # 멱등 처리: 통신 재시도로 같은 요청이 다시 와도 물리 명령을 두 번 내지 않는다.
     # 같은 request_id에 인자가 다르면 호출자 오류이므로 DUPLICATE_REQUEST로 거절한다.
     def on_tool_command(self, request, response):
-        first_sent = boottime_seconds()
-        digest = command_digest(request)
-
-        with self.lock:
-            cached = self.responses.get(request.request_id)
-
-        if cached is not None:
-            if cached[0] != digest:
-                response.accepted = False
-                response.reason_code = REASON_DUPLICATE
-
-                return response
-
-            response.accepted = cached[1]
-            response.reason_code = cached[2]
-
+        if COMMAND_ID.fullmatch(request.request_id) is None:
+            response.accepted, response.reason_code = False, REASON_INVALID
             return response
-
-        accepted, reason = self.evaluate(request, digest, first_sent)
-
-        # 거절도 기록한다. 같은 request_id는 조건이 바뀌어도 같은 응답을 준다.
+        first_sent = boottime_seconds()
         with self.lock:
-            self.responses[request.request_id] = (digest, accepted, reason)
-
-        if accepted:
-            self.gz_command.publish(String(data=self.plugin_command(request)))
-
-        # accepted는 명령을 넘겼다는 뜻일 뿐이다. 근접 조건 미달이면 붙지 않을 수 있다.
-        response.accepted = accepted
-        response.reason_code = reason
-
+            self._track_ros_clock(self.get_clock().now().nanoseconds)
+            command_session = self.session_id
+        digest = command_digest(request)
+        try:
+            outcome = self.journal.reserve(request.request_id, digest)
+            if outcome is None:
+                accepted, reason = self.evaluate(request, digest, first_sent)
+                if accepted:
+                    with self.lock:
+                        if not self._arm_allowed() or self.session_id != command_session:
+                            accepted, reason = False, REASON_ARM_NOT_ALLOWED
+                        elif boottime_seconds() >= self.command_deadline:
+                            accepted, reason = False, REASON_LEASE_EXPIRED
+                        else:
+                            forwarded = self.gz_command.publish(String(data=self.plugin_command(request)))
+                            if forwarded is False:
+                                accepted, reason = False, REASON_UNCERTAIN
+                self.journal.finish(request.request_id, accepted, reason)
+                outcome = accepted, reason
+        except (sqlite3.Error, RuntimeError, ValueError) as error:
+            self.get_logger().error(f'Tool command {request.request_id} unresolved: {error}')
+            outcome = False, REASON_UNCERTAIN
+        response.accepted, response.reason_code = outcome
         return response
 
     # 플러그인 상태로 attach_state를 만들어 발행한다
     # 명령 수락 여부와 무관하게 플러그인이 보고한 값만 내보낸다.
     def publish_attach_state(self):
         with self.lock:
+            ros_now = self.get_clock().now().nanoseconds
+            self._track_ros_clock(ros_now)
             attached = self.attached
             object_id = self.object_id
             received = self.plugin_received
-
-        fresh = (
-            received is not None
-            and boottime_seconds() - received <= STATE_EXPIRY_SECONDS
-        )
-
-        # 값이 바뀔 때만 revision을 올린다. 주기 발행만으로는 올리지 않는다.
-        current = (attached, object_id, fresh)
-
-        if current != self.last_published:
-            self.revision += 1
-            self.last_published = current
+            stamp = self.plugin_stamp_ns
+            fresh = (received is not None
+                     and 0 <= boottime_seconds() - received <= STATE_EXPIRY_SECONDS
+                     and 0 <= ros_now - stamp <= int(STATE_EXPIRY_SECONDS * 1e9))
+            # 같은 관측의 재발행으로 측정 시각이나 revision을 늘리지 않는다.
+            current = (attached, object_id, fresh)
+            if current != self.last_published:
+                self.revision += 1
+                self.last_published = current
+            session, revision = self.session_id, self.revision
 
         message = AttachState()
-        message.meta.header.stamp = self.get_clock().now().to_msg()
+        message.meta.header.stamp = Time(nanoseconds=stamp if stamp <= ros_now and stamp > 0 else ros_now).to_msg()
         message.meta.schema_version = SCHEMA_VERSION
         message.meta.source_id = "a2_suction_tool"
-        message.meta.source_session_id = self.session_id
-        message.meta.revision = self.revision
+        message.meta.source_session_id = session
+        message.meta.revision = revision
         # 플러그인 상태가 끊기면 마지막 값을 보내되 valid=false로 표시한다.
         message.meta.valid = fresh
         message.meta.validity_reason = "" if fresh else "TOOL_STATE_STALE"
@@ -497,6 +593,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        executor.shutdown()
+        node.journal.db.close()
         node.destroy_node()
 
         if rclpy.ok():

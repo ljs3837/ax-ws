@@ -1,5 +1,6 @@
 """Publish actual Gazebo intake observations in the D2 development namespace."""
 
+from collections import deque
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -7,7 +8,7 @@ from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
-from ax_interfaces.msg import ReceiptEvent, ReceiptObservation
+from ax_interfaces.msg import ReceiptEvent, ReceiptObservation, SurfaceObservation
 import rclpy
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
@@ -16,7 +17,8 @@ from rclpy.qos import QoSProfile
 from rclpy.time import Time
 import yaml
 
-from .group_model import ID_PATTERN
+from .c2_receipt_node import position_and_extent, valid_surface, xyz
+from .group_model import ID_PATTERN, ROBOT_ID_PATTERN
 from .intake_node import DEFAULT_NAMES, load_intake_file
 
 
@@ -66,6 +68,7 @@ class GazeboReceipt(Node):
                        or not all(_pair(axis) for axis in bounds) for bounds in self.zones.values())):
             raise ValueError('Intake bounds must describe registered receipt locations')
         self.objects = {}
+        self.detector_classes = {}
         objects = profile['objects']
         if not isinstance(objects, dict) or not 1 <= len(objects) <= 64:
             raise ValueError('Expected between 1 and 64 registered Gazebo object identities')
@@ -77,6 +80,21 @@ class GazeboReceipt(Node):
                                                 and value > 0 for value in size)):
                 raise ValueError('Invalid Gazebo receipt object identity or dimensions')
             self.objects[entity] = ident, kind, tuple(value / 2. for value in size)
+            detector_class = spec.get('detector_class', 'box')
+            if not isinstance(detector_class, str) or not ID_PATTERN.fullmatch(detector_class):
+                raise ValueError('Invalid detector class for the Gazebo sample')
+            self.detector_classes[entity] = detector_class
+        self.require_surface = self.declare_parameter('require_surface', False).value
+        self.surface_samples = deque(maxlen=16)
+        if self.require_surface:
+            self.surface_robot = self.declare_parameter('surface_robot_id', '').value
+            self.surface_camera = self.declare_parameter('surface_camera', '').value
+            if (not ROBOT_ID_PATTERN.fullmatch(self.surface_robot)
+                    or self.surface_camera not in ('arm_rgbd', 'front_rgbd')):
+                raise ValueError('Gazebo surface intake requires an active robot and RGB-D camera')
+            self.surface_source = f'/ax/{self.surface_robot}/c2_surface'
+            self.create_subscription(SurfaceObservation, f'/ax/{self.surface_robot}/perception/surfaces',
+                                     self.observe_surface, QoSProfile(depth=16))
         self.lock = Lock()
         self.sample = None
         self.last_stamp = 0
@@ -118,6 +136,44 @@ class GazeboReceipt(Node):
                 arrival[1].emitted = True
                 return
 
+    def observe_surface(self, message):
+        now = self.get_clock().now().nanoseconds
+        if not valid_surface(message, self.surface_robot, self.surface_camera, self.surface_source, now):
+            return
+        geometry = message.transformed[0]
+        shape = position_and_extent(geometry)
+        normal = xyz(geometry.normal)
+        if (shape is None or not all(math.isfinite(value) for value in normal)
+                or normal[2] < .98 or not math.isclose(math.hypot(*normal), 1., abs_tol=.01)):
+            return
+        dimensions = sorted((geometry.width_m, geometry.depth_m))
+        self.surface_samples.append((message.stamp_ns, monotonic(), message.class_id, shape[0], dimensions))
+
+    def matched_surfaces(self, now, pose_stamp, localized):
+        if not self.require_surface:
+            return localized.keys()
+        matched = set()
+        wall = monotonic()
+        for stamp, received, category, center, observed_size in self.surface_samples:
+            if not (0 <= now - stamp < 600_000_000 and abs(stamp - pose_stamp) < 300_000_000
+                    and 0 <= wall - received < 1.):
+                continue
+            candidates = []
+            for entity, location in localized.items():
+                if location is None or self.detector_classes[entity] != category:
+                    continue
+                position, _, zones = location
+                hx, hy, hz = self.objects[entity][2]
+                sides = sorted((2 * hx, 2 * hy))
+                if (len(zones) == 1 and math.dist(position[:2], center[:2]) <= min(hx, hy) * .5
+                        and abs(center[2] - position[2] - hz) <= .02
+                        and all(actual * .2 <= observed <= actual + .02
+                                for observed, actual in zip(observed_size, sides))):
+                    candidates.append(entity)
+            if len(candidates) == 1:
+                matched.add(candidates[0])
+        return matched
+
     def locate(self, values, half):
         if values is None or not all(math.isfinite(x) for x in values):
             return None
@@ -147,11 +203,15 @@ class GazeboReceipt(Node):
             return
         if stamp < self.last_stamp:
             self.arrivals.clear()
+            self.surface_samples.clear()
             self.session = uuid4().hex
             self.revision = 0
         self.last_stamp = stamp
-        for entity, (object_id, kind, half) in self.objects.items():
-            current = self.locate(poses.get(entity), half)
+        localized = {entity: self.locate(poses.get(entity), half)
+                     for entity, (_, _, half) in self.objects.items()}
+        matched = self.matched_surfaces(now, stamp, localized)
+        for entity, (object_id, kind, _) in self.objects.items():
+            current = localized[entity]
             previous = self.arrivals.get(entity)
             if current is None:
                 if previous is not None and not previous[1].emitted:
@@ -176,7 +236,7 @@ class GazeboReceipt(Node):
             entry.last_ns = stamp
             send_time = monotonic()
             if (stamp - entry.since_ns < 500_000_000 or send_time - entry.last_attempt_wall < 1.
-                    or not self.publisher.get_subscription_count()):
+                    or entity not in matched or not self.publisher.get_subscription_count()):
                 continue
             self.revision += 1
             msg = ReceiptObservation(observation_id='obs-' + uuid4().hex, zone_id=zone,
@@ -184,7 +244,8 @@ class GazeboReceipt(Node):
                                      source=ReceiptObservation.SOURCE_GROUND_TRUTH)
             msg.meta.header.stamp = Time(nanoseconds=stamp).to_msg()
             msg.meta.header.frame_id = 'map'
-            msg.meta.source_id, msg.meta.source_session_id = 'd2_gazebo_receipt', self.session
+            msg.meta.source_id = 'd2_gazebo_surface_receipt' if self.require_surface else 'd2_gazebo_receipt'
+            msg.meta.source_session_id = self.session
             msg.meta.schema_version, msg.meta.revision, msg.meta.valid = 1, self.revision, True
             msg.pose.header = msg.meta.header
             p, q = msg.pose.pose.position, msg.pose.pose.orientation

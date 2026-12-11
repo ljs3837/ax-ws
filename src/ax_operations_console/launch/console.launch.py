@@ -33,6 +33,8 @@ def generate_launch_description():
                           'port': ParameterValue(arg('port'), value_type=int),
                           'bind_address': arg('bind_address'),
                           'use_sim_time': ParameterValue(arg('use_sim_time'), value_type=bool),
+                          'inventory_topic': '/ax/fleet/inventory', 'show_load_state': True,
+                          'fleet_snapshot_topic': '/ax/fleet/agent/snapshot',
                           'robots_file': arg('robots_file'),
                           'map_yaml': arg('map_yaml')}]),
     ])

@@ -14,3 +14,6 @@ class DiagnosticForest(NumericForest):
         self.map_id = self.artifact.get('map_id')
         if not isinstance(self.map_id, str) or not re.fullmatch(r'[a-f0-9]{16}', self.map_id):
             raise ValueError('B2 diagnostic model requires a recorded map ID')
+        self.robot_id = self.artifact.get('robot_id', '')
+        if not isinstance(self.robot_id, str) or (self.robot_id and not re.fullmatch(r'robot_[1-9][0-9]*', self.robot_id)):
+            raise ValueError('Invalid robot scope in the B2 diagnostic model')

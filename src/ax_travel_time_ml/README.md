@@ -2,15 +2,15 @@
 
 [통합 상세설계](../../docs/design/DETAILED_DESIGN.md) 4.4절 "D: 이동시간 예측"의 학습·평가 도구다.
 D2 원장 `eta_samples` 표를 `tools/export_d2_eta_samples.py`로 내보낸 CSV에서 계층형 기준선과
-XGBoost 회귀 모델을 학습·평가한다. ROS 노드와 D2 배정 연동은 아직 없다. 이 도구의 예측을 배정
-판단에 쓴다고 간주하지 않는다.
+XGBoost 회귀 모델을 학습·평가한다. 팀 개발 런치에 모델과 지점 카탈로그를 지정하면 관제에서 현재 주행 구간 ETA를 볼 수 있다.
+D2 배정 판단은 기존 경로를 사용한다.
 
 ## 현재 상태와 제한
 
 - **LIVE 표본이 없다.** 성능·합격 기준·하이퍼파라미터는 미정이다. 지금까지의 학습·평가는 합성 데이터의
   코드 경로 확인뿐이다. **합성 결과는 AX 주행 성능의 근거가 아니다**(`meta.json`의 `performance_evidence: false`).
-- 설계 입력 중 경로 길이·회전 수·통로 대기열·장애물 밀도(`path_length_m`, `turn_count`, `corridor_wait_s`,
-  `obstacle_density`)는 원장에서 현재 항상 NULL이다. 학습 세트에서 전부 결측인 열은 자동으로 빠지고
+- D3를 경유한 주행 구간은 실제 통로 대기시간(`corridor_wait_s`)을 기록할 수 있다.
+  경로 길이·회전 수·장애물 밀도(`path_length_m`, `turn_count`, `obstacle_density`)는 현재 NULL이다. 학습 세트에서 전부 결측인 열은 자동으로 빠지고
   `features.dropped_all_null`에 기록된다. 값이 생기면 재학습할 때 들어간다.
 - 목표값은 `duration_sim_s`(sim 시간, 전송→종료)다. 학습에는 `SUCCEEDED` 표본만 쓴다. 실패·시간초과
   표본(중도절단)을 빼서 생기는 낙관 편향을 어떻게 반영할지는 미정이다.
@@ -25,7 +25,8 @@ XGBoost 회귀 모델을 학습·평가한다. ROS 노드와 D2 배정 연동은
 |---|---|
 | 지금 쓸 수 있음 | `role`, `robot_id`, `from_location_id`(NULL은 `UNKNOWN_ORIGIN`), `to_location_id`, `object_state`(범주, one-hot), `first_leg`, `carrying_object`, `attempt_index` |
 | 파생(조건부) | `straight_distance_m`: `--catalog` 지점 카탈로그의 역할별 정지 자세 사이 직선거리. 출발지 NULL·지점·revision 불일치면 결측. `prev_nav_duration_s`: 같은 작업·같은 로봇의 앞서 끝난 주행 소요. sim 시각은 세션마다 다시 시작하므로 다른 작업과는 비교하지 않는다 |
-| 현재 항상 NULL | `path_length_m`, `turn_count`, `corridor_wait_s`, `obstacle_density` |
+| 통로 허가 뒤 확보 | `corridor_wait_s` |
+| 현재 항상 NULL | `path_length_m`, `turn_count`, `obstacle_density` |
 
 모델 사용 전제는 `role`, `to_location_id`, `carrying_object`이다. 하나라도 없으면 기준선으로 복귀한다.
 

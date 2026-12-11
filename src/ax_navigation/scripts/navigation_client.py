@@ -9,6 +9,7 @@ import time
 from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_share_directory
 from nav2_msgs.action import NavigateToPose
+import numpy as np
 from rclpy.action import ActionClient
 from unique_identifier_msgs.msg import UUID
 from ax_interfaces.msg import ActuationState, LocalizationHealth
@@ -35,9 +36,11 @@ class NavigationClient:
     """
 
     STOP_STATE_MAX_AGE_NS = 300_000_000
+    OBSERVATION_CLOCK_LEAD_NS = 50_000_000
 
-    def __init__(self, node, robot, database, *, scan_receive_timeout_s=None):
+    def __init__(self, node, robot, database, *, scan_receive_timeout_s=None, localization_source_id=''):
         self.node, self.robot = node, robot
+        self.localization_source_id = localization_source_id
         if scan_receive_timeout_s is None:
             scan_receive_timeout_s = .5
             trial_timeout = os.environ.get('AX_D1_SCAN_RECEIVE_TIMEOUT_S')
@@ -50,6 +53,7 @@ class NavigationClient:
         self.result_service = node.create_client(NavigateToPose.Impl.GetResultService,
             '/ax/' + robot + '/navigate_to_pose/_action/get_result')
         self.pending_reconciliation = None
+        self.execution_listeners = set()
         self.handles = {}
         self.current = None
         self.retry_deadline = None
@@ -57,6 +61,7 @@ class NavigationClient:
         self.terminal_anchor = None
         self.actuation = None
         self.actuation_cursor = None
+        self.pending_actuation = None
         self.retired_actuation_sessions = set()
         self.last_stop_clock = None
         root = '/ax/' + robot
@@ -83,6 +88,11 @@ class NavigationClient:
         return stamp.sec + stamp.nanosec * 1e-9
 
     def _health(self, message):
+        if self.localization_source_id and (
+                message.meta.source_id != self.localization_source_id or message.robot_id != self.robot
+                or message.meta.schema_version != 1 or not message.meta.source_session_id
+                or not message.meta.revision):
+            return
         valid = (message.robot_id == self.robot and message.meta.valid
                  and message.state == LocalizationHealth.OK)
         self._observe_input('localization', message.meta.header.stamp, valid)
@@ -91,7 +101,7 @@ class NavigationClient:
         valid = (message.header.frame_id.startswith(self.robot + '/')
                  and bool(message.ranges) and math.isfinite(message.range_min)
                  and math.isfinite(message.range_max) and 0 <= message.range_min < message.range_max
-                 and all(not math.isnan(v) and v != -math.inf and v >= 0 for v in message.ranges))
+                 and bool(np.greater_equal(np.asarray(message.ranges), 0.).all()))
         self._observe_input(source, message.header.stamp, valid)
 
     def _observe_input(self, source, stamp, valid):
@@ -110,6 +120,33 @@ class NavigationClient:
             return reason
         return '' if self.client.server_is_ready() else 'NAV2_SERVER_NOT_READY'
 
+    def input_diagnostics(self):
+        """Read bounded sensor receiving statistics without changing the watchdog decision."""
+        return self.watchdog.diagnostics(self.node.get_clock().now().nanoseconds / 1e9, self._boot())
+
+    def assignment_readiness_reason(self):
+        """Report whether a new D2 assignment can start a normal navigation execution."""
+        reason = self.readiness_reason()
+        if reason:
+            return reason
+        if self.ledger.held(self.robot):
+            return 'D1_ROBOT_HELD'
+        if self.ledger.unresolved(self.robot):
+            return 'D1_EXECUTION_UNRESOLVED'
+        return ''
+
+    def inhibit_execution(self, execution_id, reason):
+        """Keep an interrupted D2 route reserved and stop its owned goal when possible."""
+        row = self.get_execution(execution_id)
+        if (row is None or self.current != execution_id
+                or row['state'] not in ('SENDING', 'ACTIVE', 'CANCEL_REQUESTED', 'UNKNOWN')):
+            return False
+        if not reason:
+            raise ValueError('A reason is required to inhibit the active route')
+        self.ledger.hold(self.robot, execution_id, reason)
+        self._supervise()
+        return True
+
     def _stop_clock(self):
         now = self.node.get_clock().now().nanoseconds
         if now <= 0 or (self.last_stop_clock is not None and now < self.last_stop_clock):
@@ -117,7 +154,15 @@ class NavigationClient:
             self.terminal_anchor = None
             self.actuation = None
             self.actuation_cursor = None
+            self.pending_actuation = None
         self.last_stop_clock = now
+        if self.pending_actuation is not None:
+            message, stamp, received = self.pending_actuation
+            if not 0 <= self._boot() - received <= self.STOP_STATE_MAX_AGE_NS / 1e9:
+                self.pending_actuation = None
+            elif stamp <= now:
+                self.pending_actuation = None
+                self.actuation = (message, stamp, received)
         return now
 
     def _actuation(self, message):
@@ -130,25 +175,38 @@ class NavigationClient:
         if session in self.retired_actuation_sessions:
             return
         if (meta.schema_version != 2 or not session.strip() or not meta.revision
-                or not 0 < stamp <= now):
+                or not 0 <= meta.header.stamp.nanosec < 1_000_000_000
+                or now <= 0 or stamp <= 0 or stamp - now > self.OBSERVATION_CLOCK_LEAD_NS):
             self.actuation = None
+            self.pending_actuation = None
             return
         stop_fields = (meta.valid, message.state, message.drive_allowed)
-        if self.actuation_cursor is not None:
-            last_session, last_revision, last_stamp, last_stop_fields = self.actuation_cursor
+        previous = self.actuation_cursor
+        if previous is not None:
+            last_session, last_revision, last_stamp, last_stop_fields = previous
             if stamp < last_stamp:
                 return
             if (session == last_session and meta.revision == last_revision
                     and stop_fields != last_stop_fields):
                 self.actuation = None
+                self.pending_actuation = None
                 return
             if session == last_session and (meta.revision < last_revision
                                             or (stamp, meta.revision) == (last_stamp, last_revision)):
                 return
             if session != last_session:
                 self.retired_actuation_sessions.add(last_session)
+                self.actuation = None
+                self.pending_actuation = None
         self.actuation_cursor = (session, meta.revision, stamp, stop_fields)
-        self.actuation = (message, stamp, self._boot())
+        received = self._boot()
+        if stamp > now:
+            if previous is None or session != previous[0] or stop_fields != previous[3]:
+                self.actuation = None
+            self.pending_actuation = (message, stamp, received)
+            return
+        self.pending_actuation = None
+        self.actuation = (message, stamp, received)
 
     def stopped_after_arrival(self, execution_id):
         """Check current A4 stop evidence for this process's most recent Nav2 arrival."""
@@ -263,6 +321,18 @@ class NavigationClient:
         row = self.ledger.get(execution_id)
         return row if row is not None and row['robot'] == self.robot else None
 
+    def register_execution_listener(self, callback):
+        """Signal committed result changes in this node's executor. The ledger owns the result."""
+        self.execution_listeners.add(callback)
+        return lambda: self.execution_listeners.discard(callback)
+
+    def _notify_execution(self, execution_id):
+        for callback in tuple(self.execution_listeners):
+            try:
+                callback(execution_id)
+            except Exception as error:
+                self.node.get_logger().warning(f'D1 execution listener failed: {error}')
+
     def last_reconcile(self, execution_id):
         """Read the last completed reconciliation without changing execution state."""
         if self.get_execution(execution_id) is None:
@@ -292,8 +362,11 @@ class NavigationClient:
         future.add_done_callback(self._reconciled)
         return completion
 
-    def abandon_reconciliation(self):
+    def abandon_reconciliation(self, execution_id=None):
         """Stop waiting for GetResult. The goal and its reservation stay intact."""
+        if execution_id is not None and (self.pending_reconciliation is None
+                                         or self.pending_reconciliation[0] != execution_id):
+            return False
         return self._end_reconciliation('RECONCILE_ABANDONED')
 
     def _end_reconciliation(self, outcome):
@@ -301,7 +374,10 @@ class NavigationClient:
             return False
         key, future, completion, _ = self.pending_reconciliation
         self.pending_reconciliation = None
-        self.result_service.remove_pending_request(future)
+        try:
+            self.result_service.remove_pending_request(future)
+        except (KeyError, ValueError):
+            pass
         future.cancel()
         self._complete_reconciliation(key, completion, outcome)
         return True
@@ -311,7 +387,8 @@ class NavigationClient:
             self.ledger.record_reconciliation(key, outcome, detail)
         except Exception as error:
             completion.set_exception(error)
-            raise
+            self.node.get_logger().error(f'D1 could not record reconciliation for {key}: {error}')
+            return
         completion.set_result(response)
 
     def _reconciled(self, future):
@@ -333,6 +410,7 @@ class NavigationClient:
             self._complete_reconciliation(key, completion, 'RECONCILE_INCONCLUSIVE', str(error),
                                           response=response)
         else:
+            self._notify_execution(key)
             self._complete_reconciliation(key, completion, 'RECONCILED', response=response)
 
     def _record_terminal_time(self, key):
@@ -367,6 +445,7 @@ class NavigationClient:
         row = self.ledger.get(key)
         if row and row['state'] not in self.ledger.TERMINAL:
             self.ledger.transition(key, row['state'], 'UNKNOWN', str(error))
+            self._notify_execution(key)
         self.node.get_logger().error('D1 execution unresolved: ' + key + ': ' + str(error))
 
     def _accepted(self, key, future):
@@ -381,6 +460,8 @@ class NavigationClient:
                 self._record_terminal_time(key)
         except Exception as error:
             self._unknown(key, error)
+        else:
+            self._notify_execution(key)
 
     def _result(self, key, future):
         try:
@@ -394,14 +475,18 @@ class NavigationClient:
             if result.status == GoalStatus.STATUS_SUCCEEDED:
                 self.arrival = self.terminal_anchor
                 self.node.get_logger().info('D1 ARRIVED; independent A4 stop confirmation required')
-            self.handles.pop(key, None)
         except Exception as error:
             self._unknown(key, error)
+        else:
+            self._notify_execution(key)
+        finally:
+            self.handles.pop(key, None)
 
     def cancel(self, execution_id):
         if execution_id not in self.handles:
             raise ValueError('No live owned goal handle; reconcile persisted UUID first')
         self.manager.cancel(execution_id, self._send_cancel)
+        self._notify_execution(execution_id)
 
     def _send_cancel(self, row):
         self.handles[row['execution_id']].cancel_goal_async().add_done_callback(
@@ -418,10 +503,12 @@ class NavigationClient:
                 self.manager.cancel_response(key, accepted)
                 if not accepted and self.ledger.held(self.robot):
                     self._unknown(key, 'INPUT_CANCEL_REJECTED')
+                self._notify_execution(key)
         except Exception as error:
             self._unknown(key, error)
 
     def close(self):
+        self.execution_listeners.clear()
         self.abandon_reconciliation()
         self.node.destroy_client(self.result_service)
         self.node.destroy_timer(self.timer)

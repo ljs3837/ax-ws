@@ -19,13 +19,14 @@ class A3ActionPort(LocalTaskPort):
     physical_operations = frozenset(('PICK_AND_STOW', 'UNLOAD_AND_PLACE', 'RETRACT_ARM',
                                      'LOCK_HANDOFF', 'CONFIRM_LOAD', 'UNLOCK_HANDOFF'))
 
-    def __init__(self, node, robots, inputs, event_sink):
+    def __init__(self, node, robots, inputs, event_sink, candidate_preference=None):
         self.clients = {
             robot: ActionClient(node, ExecuteLocalTask, f'/ax/{robot}/executor/execute_local_task')
             for robot in robots
         }
         self.inputs = inputs
         self.emit = event_sink
+        self.candidate_preference = candidate_preference
         self.active = {}
         self.cancel_requested = set()
 
@@ -52,6 +53,13 @@ class A3ActionPort(LocalTaskPort):
             if not self.complete_input(prepared):
                 raise PortError('A3_VERIFIED_TARGETS_AND_BUDGETS_REQUIRED', uncertain=False)
             fields.update(deepcopy(prepared))
+            if self.candidate_preference is not None and intent.operation == 'PICK_AND_STOW':
+                try:
+                    preference = self.candidate_preference(intent, prepared['pick_pose'])
+                except (KeyError, TypeError, ValueError):
+                    preference = None
+                if preference is not None:
+                    fields.update(has_candidate_preference=True, candidate_preference=preference)
         try:
             goal = ExecuteLocalTask.Goal()
             set_message_fields(goal, fields)

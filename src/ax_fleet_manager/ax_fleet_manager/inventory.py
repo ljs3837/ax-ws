@@ -6,6 +6,7 @@
 """
 import json
 import math
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -81,7 +82,8 @@ def _check_stop_pose(name, pose):
 # 지점 사전 하나 검증
 def _parse_location(location_id, data):
     gm._check_id('location_id', location_id)
-    if not isinstance(data, dict) or set(data) != set(LOCATION_KEYS):
+    if (not isinstance(data, dict) or not set(LOCATION_KEYS) <= set(data)
+            or set(data) - set(LOCATION_KEYS) - {'approach_pose'}):
         raise gm.SpecError('INVALID_SCHEMA', f'{location_id} 키는 {LOCATION_KEYS}')
 
     gm._check_uint('location_revision', data['location_revision'])
@@ -115,6 +117,8 @@ def _parse_location(location_id, data):
     parsed['allowed_object_classes'] = list(classes)
     parsed['max_load_kg'] = float(load)
     parsed['pose'] = _check_pose(f'{location_id}.pose', data['pose'])
+    if 'approach_pose' in data:
+        parsed['approach_pose'] = _check_pose(f'{location_id}.approach_pose', data['approach_pose'])
     parsed['stop_poses'] = {role: _check_stop_pose(f'{location_id}.stop_poses.{role}', pose)
                             for role, pose in stops.items()}
 
@@ -179,14 +183,17 @@ def location_state(info, items, active_reservations):
 
 
 # InventorySnapshot 필드(locations·items). pose는 map 기준 (x, y, yaw) 사전으로 둔다
-def inventory_snapshot_fields(store, catalog):
-    reservations = store.reservations()
+def inventory_snapshot_fields(store, catalog, previous=None):
+    rows = store.inventory_snapshot_rows(previous['revision'] if previous is not None else None)
+    if rows is None:
+        return previous
+    revision, inventory, reservations = rows
+    occupied = Counter(row['location_id'] for row in inventory if row['state'] == gm.INV_AT_DESTINATION)
+    reserved = Counter(row['location_id'] for row in reservations)
+    latest_reservation = {row['location_id']: row['reservation_id'] for row in reservations}
     locations = []
 
     for location_id, info in sorted(catalog.locations.items()):
-        items, active = store.location_load(location_id)
-        current = [r['reservation_id'] for r in reservations
-                   if r['location_id'] == location_id and r['state'] == 'ACTIVE']
         locations.append({
             'location_id': location_id,
             'location_revision': info['location_revision'],
@@ -196,9 +203,10 @@ def inventory_snapshot_fields(store, catalog):
             'capacity': info['capacity'],
             'allowed_object_classes': list(info['allowed_object_classes']),
             'max_load_kg': info['max_load_kg'],
-            'state': location_state(info, items, active),
-            'reservation_id': current[-1] if current else '',
+            'state': location_state(info, occupied[location_id], reserved[location_id]),
+            'reservation_id': latest_reservation.get(location_id, ''),
             'pose': dict(info['pose']),
+            'approach_pose': dict(info.get('approach_pose', info['pose'])),
             'wait_location_id': info['wait_location_id'],
             'stop_poses': {k: dict(v) for k, v in info['stop_poses'].items()},
         })
@@ -209,7 +217,7 @@ def inventory_snapshot_fields(store, catalog):
         'carrier_robot_id': e['carrier_robot_id'],
         'assignment_generation': e['assignment_generation'], 'state': e['state'],
         'isolated': e['isolated'],
-    } for e in store.inventory_entries()]
+    } for e in inventory]
 
-    return {'revision': store.inventory_revision(), 'map_revision': catalog.map_revision,
+    return {'revision': revision, 'map_revision': catalog.map_revision,
             'locations': locations, 'items': items}

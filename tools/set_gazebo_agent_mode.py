@@ -1,4 +1,4 @@
-"""Switch the development Agent layer between OFF and record-only ADVISORY."""
+"""Set the Agent mode of an isolated Gazebo development session."""
 
 import argparse
 import json
@@ -9,6 +9,8 @@ from gazebo_session_environment import use_session
 
 
 def request_mode(session_file, mode, reason, keystore):
+    if mode == 'assisted' and not keystore:
+        raise ValueError('Development ASSISTED requires the authenticated operator enclave')
     use_session(session_file, keystore=keystore, enclave='/ax/team_sim/operator' if keystore else None)
 
     import rclpy
@@ -22,8 +24,9 @@ def request_mode(session_file, mode, reason, keystore):
         client = node.create_client(SetOperationMode, '/ax/dev/team_sim/agent/set_mode')
         if not client.wait_for_service(timeout_sec=5.):
             raise RuntimeError('Development D4 mode service is unavailable')
-        call = SetOperationMode.Request(request_id='req-' + uuid4().hex, reason=reason,
-                                        mode=OperationMode.OFF if mode == 'off' else OperationMode.ADVISORY)
+        modes = {'off': OperationMode.OFF, 'advisory': OperationMode.ADVISORY,
+                 'assisted': OperationMode.ASSISTED}
+        call = SetOperationMode.Request(request_id='req-' + uuid4().hex, reason=reason, mode=modes[mode])
         result = client.call_async(call)
         rclpy.spin_until_future_complete(node, result, timeout_sec=5.)
         if not result.done() or result.result() is None:
@@ -39,7 +42,7 @@ def request_mode(session_file, mode, reason, keystore):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('session_file', type=Path)
-    parser.add_argument('mode', choices=('off', 'advisory'))
+    parser.add_argument('mode', choices=('off', 'advisory', 'assisted'))
     parser.add_argument('--keystore', type=Path)
     parser.add_argument('--reason', default='Gazebo development comparison')
     args = parser.parse_args()

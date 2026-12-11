@@ -5,11 +5,15 @@
 - 정책이 미정인 항목(예산 승계, 기존 권한 철회·새 배정 세대 부여 절차, 재시작한 고장 로봇의 과거 명령
   재실행 방지 검증)은 판정하지 않는다. 허용 결과는 "사전 조건 충족"일 뿐 재배정 승인이 아니다.
 """
+from dataclasses import dataclass
+
 from . import group_model as gm
 from .registry import _occupies
 
 # 후보로 받는 가용 상태(계약: 4종, 빈 문자열은 가용이 아님)
 CANDIDATE_AVAILABILITY = ('AVAILABLE', 'STANDBY_SPARE')
+DEVELOPMENT_SPARE_ROOT = '/ax/dev/team_sim/spare'
+SPARE_CAPABILITY = {gm.MANIPULATOR: 'SUCTION_PICK', gm.TRANSPORTER: 'CARRY'}
 
 # RobotSummary 영역 meta 만료(D-05: 구동 상태 0.3 s, 안전 0.5 s, 위치 신뢰성 1.0 s, 적재 0.5 s)
 SUMMARY_META_EXPIRY_S = {
@@ -30,6 +34,35 @@ HELD_OBJECT_STATES = (gm.INV_HELD_BY_MANIPULATOR, gm.INV_STOWED_ON_TRANSPORTER)
 
 # 물품 상태를 모르는 재고 상태(보유 여부를 배제할 수 없다)
 UNKNOWN_OBJECT_STATES = (gm.INV_UNKNOWN, gm.INV_LOST)
+
+
+@dataclass(frozen=True)
+class SpareAssignmentAuthority:
+    """Trusted D4 handoff input after revocation and the old robot replay barrier."""
+
+    task_id: str
+    task_revision: int
+    previous_assignment: gm.Assignment
+    departing_robot: str
+    replacement_robot: str
+    next_assignment_id: str
+    next_root_execution_id: str
+    revocation_id: str
+    replay_barrier_id: str
+    expires_boottime_s: float
+
+
+def summary_fields(robot):
+    data = {key: getattr(robot, key) for key in ('robot_id', 'role', 'availability', 'assignment_id',
+                                                'assignment_generation', 'load_applicable')}
+    data['capabilities'] = list(robot.capabilities)
+    for key in ('actuation', 'safety', 'localization', 'load'):
+        meta = getattr(robot, key + '_meta')
+        stamp = meta.header.stamp
+        data[key + '_meta'] = {'source_id': meta.source_id, 'source_session_id': meta.source_session_id,
+                              'revision': meta.revision, 'valid': meta.valid,
+                              'stamp_s': stamp.sec + stamp.nanosec / 1e9}
+    return data
 
 
 # 상태 meta(사전)가 유효·revision 있음·최신(sim 나이 0~만료)인지

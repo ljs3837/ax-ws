@@ -195,14 +195,19 @@ def optical_cloud(depth, info, rgb):
     points['y'] = (np.arange(h) - info.k[5])[:, None] * z / info.k[4]
     channels = {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4, 'mono8': 1}[rgb.encoding]
     colors = np.ndarray((h, w, channels), dtype='u1', buffer=rgb.data,
-                        strides=(rgb.step, channels, 1)).astype(np.uint32)
+                        strides=(rgb.step, channels, 1))
     if rgb.encoding == 'mono8':
         red = green = blue = colors[:, :, 0]
     elif rgb.encoding.startswith('bgr'):
         blue, green, red = colors[:, :, 0], colors[:, :, 1], colors[:, :, 2]
     else:
         red, green, blue = colors[:, :, 0], colors[:, :, 1], colors[:, :, 2]
-    points['rgb'] = (red << 16) | (green << 8) | blue
+    packed = points['rgb']
+    packed[:] = red
+    packed <<= 8
+    packed |= green
+    packed <<= 8
+    packed |= blue
     return PointCloud2(header=deepcopy(depth.header), height=h, width=w,
         fields=[PointField(name=name, offset=index * 4, datatype=PointField.FLOAT32, count=1)
                 for index, name in enumerate(('x', 'y', 'z', 'rgb'))],
@@ -214,9 +219,9 @@ class SensorProcessing(Node):
     def __init__(self):
         super().__init__('sensor_processing')
         defaults = {'robot_id': 'robot_1', 'manipulator': True, 'tool_tof': True,
-                    'process_cameras': True, 'lazy_rgb': False, 'lazy_arm_rgbd': False,
+                    'process_cameras': True, 'lazy_rgb': False, 'lazy_arm_rgbd': False, 'lazy_front_rgbd': False,
                     'max_age_s': 0.5, 'future_tolerance_s': 0.05,
-                    'sync_slop_s': 0.03, 'missing_timeout_s': 2.0,
+                    'sync_slop_s': 0.03, 'rgbd_exact_stamp': False, 'missing_timeout_s': 2.0,
                     'depth_min_m': 0.05, 'depth_max_m': 5.0,
                     'tof_body_filter': True, 'tof_body_tolerance_m': 0.005,
                     'tof_tf_wait_s': 0.15}
@@ -245,6 +250,7 @@ class SensorProcessing(Node):
         self.rgb_demand = {}
         self.rgb_subs = {}
         self.arm_rgbd_subs = {}
+        self.front_rgbd_subs = {}
         self.diagnostics = self.create_publisher(DiagnosticArray, 'sensors/health', 10)
         for name in ('front_lidar', 'rear_lidar'):
             pub = self.create_publisher(LaserScan, f'sensors/{name}/scan_filtered', SENSOR)
@@ -261,6 +267,8 @@ class SensorProcessing(Node):
             self.create_timer(0.5, self.sync_rgb_demand, clock=Clock(clock_type=ClockType.STEADY_TIME))
         if self.cfg['lazy_arm_rgbd'] and 'arm_rgbd' in self.buffers:
             self.create_timer(0.5, self.sync_arm_rgbd_demand, clock=Clock(clock_type=ClockType.STEADY_TIME))
+        if self.cfg['lazy_front_rgbd'] and 'front_rgbd' in self.buffers:
+            self.create_timer(0.5, self.sync_front_rgbd_demand, clock=Clock(clock_type=ClockType.STEADY_TIME))
         # 시뮬레이션 일시정지/센서 단절 중에도 진단은 벽시계로 계속 발행한다.
         self.create_timer(0.5, self.report, clock=Clock(clock_type=ClockType.STEADY_TIME))
 
@@ -278,7 +286,7 @@ class SensorProcessing(Node):
             self.outputs[name, 'points'] = self.create_publisher(PointCloud2, f'sensors/{name}/processed/points', SENSOR)
             for part, cls in (('image', Image), ('depth_image', Image), ('camera_info', CameraInfo)):
                 self.outputs[name, part] = self.create_publisher(cls, f'sensors/{name}/processed/{part}', SENSOR)
-            if name == 'arm_rgbd' and self.cfg['lazy_arm_rgbd']:
+            if self.cfg['lazy_' + name]:
                 self.health[name + '/synchronized']['idle'] = True
                 self.health[name + '/depth_valid']['idle'] = True
             else:
@@ -292,19 +300,24 @@ class SensorProcessing(Node):
         }
 
     def sync_arm_rgbd_demand(self):
-        name = 'arm_rgbd'
+        SensorProcessing.sync_rgbd_demand(self, 'arm_rgbd', self.arm_rgbd_subs)
+
+    def sync_front_rgbd_demand(self):
+        self.sync_rgbd_demand('front_rgbd', self.front_rgbd_subs)
+
+    def sync_rgbd_demand(self, name, subscriptions):
         requested = any(self.outputs[name, part].get_subscription_count()
                         for part in ('image', 'depth_image', 'camera_info', 'points'))
-        if requested and not self.arm_rgbd_subs:
-            self.arm_rgbd_subs = self.subscribe_rgbd(name)
-        elif not requested and self.arm_rgbd_subs:
-            for part, subscription in self.arm_rgbd_subs.items():
+        if requested and not subscriptions:
+            subscriptions.update(self.subscribe_rgbd(name))
+        elif not requested and subscriptions:
+            for part, subscription in subscriptions.items():
                 self.destroy_subscription(subscription)
                 self.owned_subs.remove(subscription)
                 self.health.pop(f'{name}/{part}', None)
                 self.last_stamp.pop(f'{name}/{part}', None)
                 self.buffers[name][part].clear()
-            self.arm_rgbd_subs.clear()
+            subscriptions.clear()
         for suffix in ('synchronized', 'depth_valid'):
             if not requested:
                 self.health[f'{name}/{suffix}'] = {'received': None, 'ok': False, 'idle': True}
@@ -378,6 +391,8 @@ class SensorProcessing(Node):
         return False
 
     def drain_tof(self):
+        if not self.tof_pending:
+            return
         now = self.get_clock().now().nanoseconds * 1e-9
         self.observe_clock(now)
         while self.tof_pending:
@@ -477,9 +492,17 @@ class SensorProcessing(Node):
         queues[part].append(message)
         if any(not q for q in queues.values()):
             return
-        # 유한 큐에서 새 입력과 가장 가까운 측정 시각을 고른다. 임의 시각 재기록 금지.
+        # C2는 같은 센서 프레임을 대조하므로 시간 근접으로 다른 측정을 섞지 않는다.
         target_stamp = stamp(message)
-        chosen = {key: min(q, key=lambda m: abs(stamp(m) - target_stamp)) for key, q in queues.items()}
+        if self.cfg.get('rgbd_exact_stamp', False):
+            header = message.header.stamp
+            chosen = {key: next((item for item in reversed(queue) if item.header.stamp == header), None)
+                      for key, queue in queues.items()}
+            if any(item is None for item in chosen.values()):
+                return
+        else:
+            chosen = {key: min(queue, key=lambda item: abs(stamp(item) - target_stamp))
+                      for key, queue in queues.items()}
         times = [stamp(m) for m in chosen.values()]
         oldest = min(times)
         skew = max(times) - oldest
@@ -524,15 +547,19 @@ class SensorProcessing(Node):
             points.publish(cloud)
 
     def report(self):
-        self.observe_clock(self.get_clock().now().nanoseconds * 1e-9)
+        now = self.get_clock().now()
+        self.observe_clock(now.nanoseconds * 1e-9)
+        if not self.diagnostics.get_subscription_count():
+            return
+        wall = boottime()
         message = DiagnosticArray()
-        message.header.stamp = self.get_clock().now().to_msg()
+        message.header.stamp = now.to_msg()
         for name, state in self.health.items():
-            age = boottime() - state['received'] if state['received'] is not None else math.inf
+            age = wall - state['received'] if state['received'] is not None else math.inf
             row = DiagnosticStatus(name=self.robot + '/' + name, hardware_id=self.robot)
             row.level = DiagnosticStatus.STALE if age > self.cfg['missing_timeout_s'] else DiagnosticStatus.OK if state['ok'] else DiagnosticStatus.ERROR
             if state.get('idle'):
-                row.message = 'No arm RGB-D consumers'
+                row.message = f'No {name.split("/", 1)[0]} consumers'
             else:
                 row.message = 'No recent input' if row.level == DiagnosticStatus.STALE else state['reason']
             row.values = [KeyValue(key='wall_receive_age_s', value=str(age))]

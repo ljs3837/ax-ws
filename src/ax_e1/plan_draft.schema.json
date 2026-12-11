@@ -16,7 +16,7 @@
   "then": {"required": ["team_id", "task_ids", "steps"]},
   "else": {"not": {"anyOf": [{"required": ["team_id"]}, {"required": ["task_ids"]}, {"required": ["steps"]}]}},
   "$defs": {
-    "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$"},
     "optionalId": {"anyOf": [{"const": ""}, {"$ref": "#/$defs/id"}]},
     "condition": {
       "type": "object",

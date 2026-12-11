@@ -30,6 +30,17 @@ D1_TERMINAL_OUTCOMES = {
 }
 
 
+def live_evidence_kinds(*, local_tasks=False, arm_retraction=False, placement=False):
+    kinds = [gm.LIVE_KIND_ACTUATION, gm.LIVE_KIND_NAVIGATION]
+    if local_tasks:
+        kinds += [gm.EVIDENCE_LOCAL_TASK, gm.LIVE_KIND_HOLD, 'LOAD']
+    if arm_retraction:
+        kinds.append('ARM_RETRACTED')
+    if placement:
+        kinds.append('PLACEMENT')
+    return kinds
+
+
 # 주행 단계의 역할(표준 계획에서 찾는다)
 def _role_of(step_key):
     return gm.step_by_key_in(gm.standard_transfer_plan(), step_key).robot_role
@@ -84,7 +95,8 @@ class D1NavigationPort:
 
     # 등록 지점 revision 대조 후 역할별 정차 자세(map 기준 x, y, yaw)
     def stop_pose(self, intent):
-        pose = self._location_info(intent)['stop_poses'].get(_role_of(intent.step_key))
+        role = getattr(intent, 'robot_role', '') or _role_of(intent.step_key)
+        pose = self._location_info(intent)['stop_poses'].get(role)
         if pose is None:
             raise PortError('STOP_POSE_MISSING', uncertain=False)
 
@@ -172,17 +184,25 @@ class WaitingInput:
         self.regions = regions
         self.mobility = mobility
         self.snapshot = None
+        self.retired_sessions = set()
 
     def observe(self, message):
         meta = message.meta
+        stamp = meta.header.stamp.sec * 10**9 + meta.header.stamp.nanosec
         if (meta.source_id != 'd2_dev_intake' or meta.schema_version != 1
-                or not meta.source_session_id):
+                or not meta.source_session_id or meta.source_session_id in self.retired_sessions
+                or meta.revision <= 0 or stamp <= 0):
             return
         if self.snapshot is not None:
             previous = self.snapshot[0].meta
-            if (meta.source_session_id == previous.source_session_id
-                    and meta.revision < previous.revision):
-                return
+            old_stamp = previous.header.stamp.sec * 10**9 + previous.header.stamp.nanosec
+            if meta.source_session_id == previous.source_session_id:
+                if meta.revision < previous.revision or stamp < old_stamp:
+                    return
+                if stamp == old_stamp and meta.revision == previous.revision and meta.valid:
+                    return
+            else:
+                self.retired_sessions.add(previous.source_session_id)
         self.snapshot = (message, time.clock_gettime(time.CLOCK_BOOTTIME))
 
     def resolve(self, intent):
@@ -202,7 +222,7 @@ class WaitingInput:
         locations = [loc for loc in msg.locations if loc.location_id == args['location_id']]
         if len(locations) != 1:
             raise PortError('WAIT_LOCATION_MISSING_OR_AMBIGUOUS', uncertain=False)
-        role = _role_of(intent.step_key)
+        role = getattr(intent, 'robot_role', '') or _role_of(intent.step_key)
         model = 'robot_1' if role == gm.MANIPULATOR else 'robot_2'
         return locations[0], dict(map_revision=args['map_revision'],
                                   location_revision=args['location_revision'],

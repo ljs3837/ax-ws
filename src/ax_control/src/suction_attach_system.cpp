@@ -4,8 +4,8 @@
 // 붙일 수 없다. 이 플러그인은 명령으로 받은 물체 이름에 고정 관절을 만들고 지운다.
 // 진공·접촉 물리는 없으며 근접 조건을 만족하면 연결한다. 압력값은 만들지 않는다.
 //
-// 명령 토픽(gz.msgs.StringMsg): "attach <물체>" 또는 "release <물체>"
-// 상태 토픽(gz.msgs.StringMsg): "<0|1> <물체 또는 ->" 뒤에 마지막 사건을 붙인다
+// 명령 토픽: "<attach|release> <물체> <권한 만료 boottime ns> <송신 sim ns>"
+// 상태 토픽: "<0|1> <물체 또는 -> <마지막 사건> <측정 sim ns>"
 // 사건: none, attached, released, not_found, too_far, busy, not_attached, child_removed
 //
 // 전체 흐름
@@ -38,6 +38,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <ctime>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -64,6 +67,16 @@ namespace ax_control
 // 상태 토픽 발행 주기. attach_state 20 Hz보다 짧게 둔다.
 // 공구 노드는 0.3 s 동안 상태를 못 받으면 attach_state를 무효로 표시한다.
 constexpr auto kStatePeriod = std::chrono::milliseconds(25);
+constexpr std::size_t kMaxPendingCommands = 64;
+
+std::int64_t BoottimeNs()
+{
+  timespec time{};
+  if (clock_gettime(CLOCK_BOOTTIME, &time) != 0) {
+    return -1;
+  }
+  return static_cast<std::int64_t>(time.tv_sec) * 1000000000 + time.tv_nsec;
+}
 
 // 로봇 모델에 붙는 시스템이다. launch가 URDF 끝에 <plugin>을 덧붙여 불러온다.
 class SuctionAttachSystem
@@ -105,9 +118,9 @@ public:
       parent_link_ = model_.LinkByName(ecm, parent_link_name_);
     }
 
-    // 일시정지 중에는 물리가 돌지 않으므로 연결을 바꾸지 않는다. 상태 발행은 계속한다.
+    // 일시정지 중에는 연결을 바꾸지 않는다. 상태 시각은 마지막 물리 스텝을 따른다.
     if (!info.paused) {
-      ProcessCommands(ecm);
+      ProcessCommands(info.simTime, ecm);
       CheckChildExists(ecm);
     }
 
@@ -121,11 +134,14 @@ private:
   void OnCommand(const gz::msgs::StringMsg & message)
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    pending_.push_back(message.data());
+    if (pending_.size() < kMaxPendingCommands) {
+      pending_.push_back(message.data());
+    }
   }
 
   // 쌓인 명령을 순서대로 처리한다
-  void ProcessCommands(gz::sim::EntityComponentManager & ecm)
+  void ProcessCommands(
+    std::chrono::steady_clock::duration sim_time, gz::sim::EntityComponentManager & ecm)
   {
     std::deque<std::string> commands;
 
@@ -135,11 +151,20 @@ private:
       commands.swap(pending_);
     }
 
+    const auto sim_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(sim_time).count();
     for (const auto & command : commands) {
       std::istringstream stream(command);
-      std::string action;
-      std::string object;
-      stream >> action >> object;
+      std::string action, object, extra;
+      std::int64_t expires{}, sent_sim{};
+      if (!(stream >> action >> object >> expires >> sent_sim) || (stream >> extra)) {
+        last_event_ = "bad_command";
+        continue;
+      }
+      const auto now = BoottimeNs();
+      if (now < 0 || now >= expires || sent_sim <= 0 || sent_sim > sim_ns) {
+        last_event_ = "command_expired";
+        continue;
+      }
 
       if (action == "attach") {
         Attach(ecm, object);
@@ -263,10 +288,11 @@ private:
     // 물체가 없을 때 "-"를 넣어 공백으로 나눈 필드 개수를 일정하게 유지한다.
     gz::msgs::StringMsg message;
     const bool attached = attached_joint_ != gz::sim::kNullEntity;
+    const auto sim_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(info.simTime).count();
 
     message.set_data(
       std::string(attached ? "1 " : "0 ") +
-      (attached ? attached_object_ : "-") + " " + last_event_);
+      (attached ? attached_object_ : "-") + " " + last_event_ + " " + std::to_string(sim_ns));
 
     state_publisher_.Publish(message);
   }

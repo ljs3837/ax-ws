@@ -3,6 +3,7 @@
 import argparse
 from copy import deepcopy
 from collections import deque
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -24,12 +25,46 @@ from sensor_msgs.msg import JointState
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from arm_geometry import ARM_JOINTS, ArmGeometry
-from gazebo_arm_scene import dynamic_model_names, map_from_world, verified_warehouse
+from gazebo_arm_scene import dynamic_box_dimensions, dynamic_model_names, map_from_world, validated_stock_clone
+from gazebo_arm_scene import verified_warehouse
 
 
 def convert_pose(position, orientation, origin, rotation):
     return {'position': (origin + rotation.apply(position)).tolist(),
             'orientation': (rotation * orientation).as_quat().tolist()}
+
+
+def box_path(config, dimensions, operation, workpiece):
+    """Prepare a top-down draft from an observed box or a configured placement center."""
+    fields = {'approach_m', 'retreat_m'}
+    if operation == 'PLACE':
+        fields.update(('place_center_xyz_m', 'place_yaw_rad'))
+    if not isinstance(config, dict) or config.keys() != fields or operation not in ('PICK', 'PLACE'):
+        raise ValueError('Automatic box paths need approach/retreat distances and a center/yaw for PLACE')
+    approach, retreat = (float(config[key]) for key in ('approach_m', 'retreat_m'))
+    if not all(math.isfinite(value) and value > 0 for value in (approach, retreat)):
+        raise ValueError('Automatic path distances must be finite and positive')
+    if operation == 'PICK':
+        center = np.asarray(workpiece['position'])
+        box_rotation = Rotation.from_quat(workpiece['orientation'])
+        if box_rotation.as_matrix()[2, 2] < .999:
+            raise ValueError('Automatic top-down pickup requires an upright box')
+    else:
+        center = np.asarray(config['place_center_xyz_m'], dtype=float)
+        yaw = float(config['place_yaw_rad'])
+        if center.shape != (3,) or not np.all(np.isfinite(center)) or not math.isfinite(yaw):
+            raise ValueError('Automatic placement requires a finite scene-frame center and heading')
+        box_rotation = Rotation.from_euler('z', yaw)
+    contact = center + box_rotation.apply([0., 0., dimensions[2] / 2])
+    tcp = box_rotation * Rotation.from_euler('x', math.pi)
+    outward = -tcp.apply([0., 0., 1.])
+    carrying = operation == 'PLACE'
+    points = [{'position': (contact + outward * distance).tolist(),
+               'orientation': tcp.as_quat().tolist(), 'carrying': loaded}
+              for distance, loaded in ((approach, carrying), (0., carrying), (retreat, not carrying))]
+    return {'waypoints': points[:2], 'post_contact_waypoints': points[2:],
+            'tcp_payload': {'position': [0., 0., float(dimensions[2] / 2)],
+                            'orientation': [0., 0., 0., 1.], 'size_xyz_m': dimensions.tolist()}}
 
 
 class SceneCapture:
@@ -168,12 +203,23 @@ def capture(profile, timeout):
     _, info, digest = verified_warehouse(world_file, map_file)
     origin, rotation = map_from_world(info)
     dynamic = dynamic_model_names(world_file)
+    simulation = profile.get('simulation_manifest')
+    if simulation is not None and validated_stock_clone(simulation, digest):
+        dynamic.add('sample_fit_medium_02')
     other_entities = dict(profile.get('scene_entities', {}))
     if set(other_entities) & (dynamic | {robot}):
         raise ValueError('Runtime obstacle names must differ from the warehouse models and active robot')
     contact_model = profile.get('contact_model', '')
     if contact_model and contact_model not in dynamic:
         raise ValueError('The excluded contact object must be a dynamic model in the warehouse')
+    generated = profile.get('automatic_box_path')
+    dimensions = None
+    if generated is not None:
+        if (not contact_model or {'candidate', 'candidate_snapshot', 'waypoints', 'post_contact_waypoints',
+                                  'tcp_payload', 'candidate_geometry_draft_file'} & profile.keys()
+                or profile.get('use_live_candidate')):
+            raise ValueError('Automatic box path needs the contact entity and its own waypoint mode')
+        dimensions = dynamic_box_dimensions(world_file, map_file, contact_model, simulation)
     frame = profile.get('frame_id', 'map')
     cargo_robot = None
     if frame != 'map':
@@ -186,6 +232,9 @@ def capture(profile, timeout):
         raise ValueError('The peer robot must match the assigned transport robot')
     if peer_robot and peer_robot not in other_entities:
         other_entities[peer_robot] = {'shapes': ArmGeometry(robot_model='AX_2').obstacle_shapes([])}
+    required_stops = profile.get('required_stops', {})
+    if not isinstance(required_stops, dict) or not set(required_stops) <= {robot, peer_robot}:
+        raise ValueError('Required stops must belong to the assigned robots')
     fleet = profile.get('active_robots', [robot])
     if (not isinstance(fleet, list) or robot not in fleet
             or set(fleet) - {'robot_1', 'robot_2', 'robot_3', 'robot_4'}):
@@ -226,6 +275,8 @@ def capture(profile, timeout):
             rclpy.spin_once(node, timeout_sec=.05)
             sample = source.ready()
             if sample is not None:
+                if not at_intake_stops(sample[0][2], required_stops, origin, rotation):
+                    continue
                 if tf_buffer is not None:
                     try:
                         fixed = tf_buffer.lookup_transform(f'{cargo_robot}/base_link', frame, Time())
@@ -296,13 +347,15 @@ def capture(profile, timeout):
             obstacles[key]['size_xyz_m'] = shape['size_xyz_m']
     request = {key: deepcopy(value) for key, value in profile.items()
                if key not in ('world_file', 'map_info_file', 'scene_entities', 'contact_model',
-                              'use_live_candidate', 'candidate_geometry_draft_file', 'active_robots')}
+                              'use_live_candidate', 'candidate_geometry_draft_file', 'active_robots',
+                              'required_stops', 'simulation_manifest', 'automatic_box_path')}
     request.update(frame_id=frame, base_pose=base, base_anchor=base_anchor,
                    start_positions=joints[robot][2], obstacles=obstacles, target_stamp_ns=scene[0],
                    warehouse_scene={'world_file': world_file, 'map_info_file': map_file,
                                     'contact_model': contact_model,
                                     'dynamic_models': {name: convert_pose(*models[name], origin, rotation)
-                                                       for name in sorted(dynamic)}},
+                                                       for name in sorted(dynamic)},
+                                    'simulation_manifest': simulation},
                    scene_capture={'gazebo_stamp_ns': scene[0], 'joint_stamp_ns': joints[robot][0],
                                   'robot_id': robot, 'world_sha256': digest})
     if map_pose_of_frame is not None:
@@ -318,7 +371,49 @@ def capture(profile, timeout):
                        target_stamp_ns=current.meta.header.stamp.sec * 10**9 + current.meta.header.stamp.nanosec)
     if draft is not None:
         request.update(candidate_geometry_draft=draft, target_stamp_ns=draft['stamp_ns'])
+    if dimensions is not None:
+        workpiece = convert_pose(*models[contact_model], scene_origin, scene_rotation)
+        request.update(box_path(generated, dimensions, profile['execution']['operation'], workpiece))
     return request
+
+
+def at_intake_stops(models, stops, origin, rotation):
+    for robot, stop in stops.items():
+        robot_pose = models.get(robot)
+        if robot_pose is None:
+            return False
+        position, orientation = robot_pose
+        xy = (rotation.apply(position) + origin)[:2]
+        yaw = (rotation * orientation).as_euler('xyz')[2]
+        angle = math.remainder(yaw - stop['yaw'], math.tau)
+        if (math.dist(xy, (stop['x'], stop['y'])) > stop.get('position_tolerance_m', .10)
+                or abs(angle) > stop.get('yaw_tolerance_rad', .10)):
+            return False
+    return True
+
+
+def bind_intake_capture(profile, descriptor, step, operation):
+    assignments = list(descriptor['assignment_record'].values())
+    matching = [row for row in descriptor['handoff_steps'] if row['step'] == step]
+    if len(assignments) != 1 or len(matching) != 1:
+        raise ValueError('Expected one intake task and one matching handoff step')
+    pair, row = assignments[0], matching[0]
+    required = {
+        'robot_id': pair['manipulator_robot_id'],
+        'peer_robot_id': pair['transporter_robot_id'],
+        'contact_model': profile.get('contact_model', pair['object_id']),
+        'frame_id': row['target_frames'][operation],
+        'execution': {'execution_id': row['execution_ids'][operation], 'operation': operation,
+                      'object_id': pair['object_id']},
+    }
+    phase = 'source' if step == 'load_pick_and_stow' else 'destination'
+    if phase in descriptor.get('stop_locations', {}):
+        poses = descriptor['stop_locations'][phase]['stop_poses']
+        required['required_stops'] = {pair['manipulator_robot_id']: poses['MANIPULATOR'],
+                                      pair['transporter_robot_id']: poses['TRANSPORTER']}
+    if any(key in profile and profile[key] != value for key, value in required.items()):
+        raise ValueError('Scene profile disagrees with the intake execution or robot pair')
+    return {**profile, **required}
 
 
 def main():
@@ -328,6 +423,11 @@ def main():
     parser.add_argument('--session-file', type=Path)
     parser.add_argument('--keystore', type=Path)
     parser.add_argument('--enclave', default='/ax/gazebo_plant')
+    parser.add_argument('--task', type=Path, help='Bind this capture to an intake handoff descriptor')
+    parser.add_argument('--step', choices=('load_pick_and_stow', 'unload_place'))
+    parser.add_argument('--operation', choices=('PICK', 'PLACE'))
+    parser.add_argument('--output-dir', type=Path, help='Save a named capture for the intake assembler')
+    parser.add_argument('--simulation-manifest', type=Path, help='Use the A1 manifest for staged stock samples')
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout must be finite and positive')
@@ -340,12 +440,45 @@ def main():
         session = use_session(args.session_file, keystore=args.keystore,
                               enclave=args.enclave if args.keystore else None)
     data = json.loads(args.profile.read_text(encoding='utf-8'))
+    if args.simulation_manifest:
+        data['simulation_manifest'] = json.loads(args.simulation_manifest.read_text(encoding='utf-8'))
+    if any((args.task, args.step, args.operation)):
+        if not all((args.task, args.step, args.operation)):
+            parser.error('--task, --step and --operation must be used together')
+        data = bind_intake_capture(data, json.loads(args.task.read_text(encoding='utf-8')),
+                                   args.step, args.operation)
     if session is not None and 'active_robots' not in data:
         default = 'robot_1,robot_2,robot_3,robot_4'
         active = next((value.split(':=', 1)[1] for value in reversed(session.get('command', []))
                        if value.startswith('robot_ids:=')), default)
         data['active_robots'] = active.split(',')
-    print(json.dumps(capture(data, args.timeout), indent=2, allow_nan=False))
+    if args.output_dir and not all((args.task, args.step, args.operation)):
+        parser.error('--output-dir requires an intake task, handoff step and operation')
+    captured = capture(data, args.timeout)
+    if args.output_dir is None:
+        print(json.dumps(captured, indent=2, allow_nan=False))
+    else:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        manifest = captured['warehouse_scene'].get('simulation_manifest')
+        if manifest and 'sample_fit_medium_02' in manifest['receipt_fixture']['objects']:
+            fixture = manifest['receipt_fixture']
+            raw = Path(manifest['world']).read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            if digest != fixture['staged_world_sha256']:
+                raise ValueError('The staged scene changed during capture')
+            archived = args.output_dir.resolve() / f'warehouse-{digest}.sdf'
+            try:
+                with archived.open('xb') as stream:
+                    stream.write(raw)
+            except FileExistsError:
+                if hashlib.sha256(archived.read_bytes()).hexdigest() != digest:
+                    raise ValueError('An archived warehouse differs from the captured scene')
+            manifest['world'] = str(archived)
+        path = args.output_dir / f'{args.step}-{args.operation.lower()}.json'
+        with path.open('x', encoding='utf-8') as stream:
+            json.dump(captured, stream, indent=2, allow_nan=False)
+            stream.write('\n')
+        print(path)
 
 
 if __name__ == '__main__':
