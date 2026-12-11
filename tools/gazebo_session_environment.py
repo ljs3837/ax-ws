@@ -31,3 +31,26 @@ def use_session(session_file, *, keystore=None, enclave=None):
         os.environ.update(ROS_SECURITY_KEYSTORE=str(resolved), ROS_SECURITY_ENABLE='true',
                           ROS_SECURITY_STRATEGY='Enforce', ROS_SECURITY_ENCLAVE_OVERRIDE=enclave)
     return manifest
+
+
+def session_simulation_manifest(session_file, session):
+    """Resolve the A1 manifest using the exact isolated launch, including shared state directories."""
+    session_path = Path(session_file).resolve(strict=True)
+    if session_path.parent.parent.name != 'sessions':
+        return None
+    state_dir = session_path.parents[2]
+    matched = []
+    for path in state_dir.glob('run-*/configuration.json'):
+        configuration = json.loads(path.read_text(encoding='utf-8'))
+        environment = configuration.get('simulation_environment', {})
+        if (environment.get('GZ_PARTITION') == session['gazebo_partition']
+                and environment.get('ROS_DOMAIN_ID') == str(session['domain'])):
+            matched.append(path.parent)
+    if len(matched) > 1:
+        raise ValueError('The session has multiple matching Gazebo launch records')
+    if not matched:
+        return None
+    path = matched[0] / 'simulation.json'
+    if not path.is_file():
+        raise ValueError('The verified session has not written its A1 simulation manifest yet')
+    return json.loads(path.read_text(encoding='utf-8'))

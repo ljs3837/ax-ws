@@ -134,7 +134,10 @@ class E1DraftTest(unittest.TestCase):
         bypass = template | dict(step_key='bypass', operation='NAVIGATE_TO', location_id='bypass_exit')
         charge = template | dict(step_key='charge', operation='NAVIGATE_TO', location_id='charger_fixture')
         unload = template | dict(step_key='unload', operation='UNLOAD_AND_PLACE',
-                                 location_id='', terminal=False)
+                                 robot_role='MANIPULATOR', robot_id='', location_id='', terminal=False)
+        wrong_role = unload | dict(robot_role='TRANSPORTER', robot_id='robot_2')
+        with self.assertRaisesRegex(ValueError, 'required robot role'):
+            validate_draft(self.draft | dict(steps=[wrong_role, charge | dict(depends_on=['unload'])]), self.context)
         for name, steps in (
             ('blocked_29s', [wait]),
             ('blocked_30s_with_bypass', [bypass]),

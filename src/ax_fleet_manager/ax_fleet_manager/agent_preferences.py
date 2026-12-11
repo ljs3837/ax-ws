@@ -41,8 +41,9 @@ class AgentPreferences:
                     meta.header.stamp.sec, meta.header.stamp.nanosec) < (
                     old.header.stamp.sec, old.header.stamp.nanosec):
                 return
-            elif ((meta.revision, meta.header.stamp) == (old.revision, old.header.stamp)
-                  and message == previous[0]):
+            elif (meta.revision, meta.header.stamp) == (old.revision, old.header.stamp):
+                if message != previous[0]:
+                    self.state[kind] = previous[0], float('-inf')
                 return
         self.state[kind] = message, now.boottime_s
 

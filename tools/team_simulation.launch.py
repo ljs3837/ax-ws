@@ -339,7 +339,8 @@ def record_configuration(directory, options, map_yaml, initial_poses, diagnostic
                          predicates_sha256=hashlib.sha256(predicates.encode()).hexdigest(),
                          inference_argv_sha256=hashlib.sha256(options['e1_inference_argv_json'].encode()).hexdigest())
     environment = {key: os.environ[key] for key in (
-        'GALLIUM_DRIVER', 'MESA_D3D12_DEFAULT_ADAPTER_NAME', 'RMW_IMPLEMENTATION', 'AX_SIM_LOW_LOAD_PROFILE',
+        'GZ_PARTITION', 'ROS_DOMAIN_ID', 'GALLIUM_DRIVER', 'MESA_D3D12_DEFAULT_ADAPTER_NAME',
+        'RMW_IMPLEMENTATION', 'AX_SIM_LOW_LOAD_PROFILE',
         'AX_SIM_PHYSICS_STEP_MS', 'AX_SIM_CLOCK_MAX_HZ', 'AX_SIM_LIDAR_RATE_HZ', 'AX_SIM_CAMERA_WIDTH',
         'AX_SIM_CAMERA_RATE_HZ', 'AX_SIM_LAZY_CAMERAS', 'AX_SIM_SERIAL_POSTUPDATES',
         'AX_SIM_AX1_SPEED_WHEEL_SLIP', 'AX_SIM_WHEEL_SLIP1') if key in os.environ}

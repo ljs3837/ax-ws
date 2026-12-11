@@ -442,6 +442,14 @@ def main():
     data = json.loads(args.profile.read_text(encoding='utf-8'))
     if args.simulation_manifest:
         data['simulation_manifest'] = json.loads(args.simulation_manifest.read_text(encoding='utf-8'))
+    elif session is not None and 'simulation_manifest' not in data:
+        from gazebo_session_environment import session_simulation_manifest
+
+        manifest = session_simulation_manifest(args.session_file, session)
+        if manifest is not None:
+            data['simulation_manifest'] = manifest
+        elif 'receipt_sample_count:=2' in session.get('command', ()):
+            parser.error('Use --simulation-manifest for a two-box session without a matching launch record')
     if any((args.task, args.step, args.operation)):
         if not all((args.task, args.step, args.operation)):
             parser.error('--task, --step and --operation must be used together')
@@ -460,8 +468,8 @@ def main():
     else:
         args.output_dir.mkdir(parents=True, exist_ok=True)
         manifest = captured['warehouse_scene'].get('simulation_manifest')
-        if manifest and 'sample_fit_medium_02' in manifest['receipt_fixture']['objects']:
-            fixture = manifest['receipt_fixture']
+        fixture = manifest.get('receipt_fixture', {}) if manifest is not None else {}
+        if 'sample_fit_medium_02' in fixture.get('objects', {}):
             raw = Path(manifest['world']).read_bytes()
             digest = hashlib.sha256(raw).hexdigest()
             if digest != fixture['staged_world_sha256']:

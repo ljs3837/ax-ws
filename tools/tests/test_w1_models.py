@@ -273,7 +273,8 @@ class Models(unittest.TestCase):
             manipulator = number % 2 == 1
             entries = launch.bridges(robot_id, manipulator)
             lazy_entries = launch.bridges(robot_id, manipulator, lazy_cameras=True)
-            self.assertFalse(any(entry['lazy'] for entry in entries))
+            for entry in entries:
+                self.assertEqual(entry['lazy'], entry['ros_topic_name'].endswith('/points'))
             self.assertEqual([entry['ros_topic_name'] for entry in entries],
                              [entry['ros_topic_name'] for entry in lazy_entries])
             for entry in lazy_entries:
