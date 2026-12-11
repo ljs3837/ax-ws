@@ -20,7 +20,7 @@ _DOMAIN_STATE = None
 
 
 def setUpModule():
-    """기존 김성민 시험 domain만 잠금 예약하고 서비스 충돌을 확인합니다."""
+    """D3 시험 domain만 잠금 예약하고 서비스 충돌을 확인합니다."""
     global _DOMAIN_STATE
     _DOMAIN_STATE = ros_test_domain.enter_module_domain(
         ros_test_domain.A3_DOMAINS, r'^/ax/(fleet/corridor|robot_)')

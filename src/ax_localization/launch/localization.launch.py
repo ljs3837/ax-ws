@@ -509,6 +509,11 @@ def setup(context):
     start_file = LaunchConfiguration("start_poses").perform(context)
     health_enabled = LaunchConfiguration("health").perform(context).lower() == "true"
     diagnostics_dir = LaunchConfiguration("health_diagnostics", default="").perform(context)
+    default_model = LaunchConfiguration("anomaly_model_file", default="").perform(context)
+    model_by_robot = json.loads(LaunchConfiguration("anomaly_models_json", default="{}").perform(context))
+    if (not isinstance(model_by_robot, dict) or set(model_by_robot) - set(robot_ids)
+            or any(not isinstance(value, str) or not value for value in model_by_robot.values())):
+        raise ValueError("anomaly_models_json must map active robot IDs to B2 diagnostic model files")
     share = Path(get_package_share_directory("ax_localization"))
     health_config = Path(LaunchConfiguration("health_config").perform(context)
                          or share / "config" / "localization_health.yaml")
@@ -604,7 +609,7 @@ def setup(context):
         if health_enabled:
             actions.append(supervisor_node(
                 robot_id, health_config, start, diagnostics_dir, pose, scan,
-                LaunchConfiguration("anomaly_model_file", default="").perform(context)))
+                model_by_robot.get(robot_id, default_model)))
 
     # 시작 감시(전체 제한시간·전이 실패·프로세스 종료)
     monitored, _ = startup_actions(nodes, timeout_s, report)
@@ -636,6 +641,8 @@ def generate_launch_description():
                               description="위치 신뢰성 판단 값 yaml(비우면 config/localization_health.yaml)"),
         DeclareLaunchArgument("anomaly_model_file", default_value="",
                               description="선택 B2 위치 이상 진단 모델 JSON"),
+        DeclareLaunchArgument("anomaly_models_json", default_value="{}",
+                              description="로봇 ID별 B2 위치 진단 모델 JSON 경로"),
         DeclareLaunchArgument("health_diagnostics", default_value="",
                               description="감독 노드 진단 기록 폴더(시험 기록 전용, 비우면 끔. 판정 동작은 같음)"),
         OpaqueFunction(function=setup),

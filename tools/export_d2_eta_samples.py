@@ -93,6 +93,19 @@ def load_rows(path, include_mock=False, include_failed=False):
     return [row for row in rows if keep(row, include_mock, include_failed)]
 
 
+def merge_samples(paths, include_mock=False, include_failed=False, map_revision=None):
+    merged = {}
+    for path in paths:
+        for row in load_rows(path, include_mock, include_failed):
+            if map_revision is not None and row['map_revision'] != map_revision:
+                continue
+            key = row['execution_id']
+            if key in merged and merged[key] != row:
+                raise ExportError(f'서로 다른 실행 기록을 같은 ID로 합칠 수 없음: {key}')
+            merged[key] = row
+    return [merged[key] for key in sorted(merged)]
+
+
 # CSV 쓰기: 첫 줄 열 이름, NULL은 빈 칸
 def write_csv(rows, stream):
     writer = csv.writer(stream, lineterminator='\n')
@@ -106,6 +119,8 @@ def write_csv(rows, stream):
 def main(argv=None):
     parser = argparse.ArgumentParser(description='D2 ETA 주행 표본 CSV 내보내기(읽기 전용)')
     parser.add_argument('store', help='D2 원장 SQLite 경로')
+    parser.add_argument('--additional-store', action='append', default=[], help='같은 조건으로 합칠 D2 원장')
+    parser.add_argument('--map-revision', type=int, help='지정 지도 revision의 실행만 포함')
     parser.add_argument('-o', '--output', help='출력 CSV 경로(없으면 표준 출력)')
     parser.add_argument('--include-mock', action='store_true',
                         help='모드·출처 필터 해제(개발 확인용, 학습 표본 아님)')
@@ -114,7 +129,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        rows = load_rows(args.store, args.include_mock, args.include_failed)
+        rows = merge_samples([args.store, *args.additional_store], args.include_mock,
+                             args.include_failed, args.map_revision)
     except ExportError as error:
         print(f'[export_d2_eta_samples] {error}', file=sys.stderr)
         return 2

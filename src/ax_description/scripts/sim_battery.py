@@ -2,7 +2,8 @@
 """Simulated battery state from Gazebo model motion and charging pads."""
 
 from collections import deque
-from math import cos, hypot
+from math import cos, hypot, isclose, isfinite
+import re
 from threading import Lock
 
 
@@ -26,6 +27,11 @@ class Battery:
 
     def update(self, stamp, x, y, orientation):
         previous = self.previous
+        if (stamp <= 0 or len(orientation) != 4
+                or not all(isfinite(value) for value in (stamp, x, y, *orientation))
+                or not isclose(hypot(*orientation), 1.0, abs_tol=1e-4)
+                or (previous is not None and stamp == previous[0])):
+            return
         self.previous = (stamp, x, y, orientation)
         if previous is None or not 0 < stamp - previous[0] <= POSE_TTL_SECONDS:
             if previous is not None and stamp < previous[0]:
@@ -80,26 +86,41 @@ def main():
         def __init__(self):
             super().__init__('sim_battery')
             robot = self.declare_parameter('robot_id', '').value
+            selection = self.declare_parameter('robot_ids_csv', '').value
+            robots = selection.split(',') if selection else [robot]
             world = self.declare_parameter('world_name', '').value
             locations = self.declare_parameter('station_xy', [0.0, 0.0]).value
-            self.battery = Battery(list(zip(locations[::2], locations[1::2])))
+            if (not world or any(re.fullmatch(r'robot_[1-9][0-9]*', name) is None for name in robots)
+                    or len(robots) != len(set(robots)) or len(locations) % 2
+                    or not all(isfinite(value) for value in locations)):
+                raise ValueError('Expected distinct battery robot IDs, a world and finite charging coordinates')
+            stations = list(zip(locations[::2], locations[1::2]))
+            self.batteries = {name: Battery(stations) for name in robots}
             self.lock = Lock()
-            self.publisher = self.create_publisher(BatteryState, 'battery_state', 10)
-            self.low = self.create_publisher(Bool, 'battery_low', 10)
+            self.outputs = {}
+            for name in robots:
+                prefix = f'/ax/{name}/' if selection else ''
+                self.outputs[name] = (self.create_publisher(BatteryState, prefix + 'battery_state', 10),
+                                      self.create_publisher(Bool, prefix + 'battery_low', 10))
             pose_topic = self.declare_parameter('pose_topic', '').value
+            if selection and pose_topic:
+                raise ValueError('Shared battery mode requires the world pose stream')
             self.topic = pose_topic or f'/world/{world}/dynamic_pose/info'
             self.transport = GazeboNode()
 
             def receive(message):
+                samples = {}
                 for pose in message.pose:
-                    if pose.name == robot:
+                    if pose.name in self.batteries:
                         stamp = (pose.header if pose_topic else message.header).stamp
                         stamp_s = (stamp.sec * 1_000_000_000 + stamp.nsec) / 1e9
                         q = pose.orientation
-                        with self.lock:
-                            self.battery.update(stamp_s, pose.position.x, pose.position.y,
-                                                (q.x, q.y, q.z, q.w))
-                        break
+                        samples[pose.name] = (stamp_s, pose.position.x, pose.position.y,
+                                              (q.x, q.y, q.z, q.w)) if pose.name not in samples else None
+                with self.lock:
+                    for name, reading in samples.items():
+                        if reading is not None:
+                            self.batteries[name].update(*reading)
 
             if not self.transport.subscribe(Pose_V, self.topic, receive):
                 raise RuntimeError(f'Cannot subscribe to {self.topic}')
@@ -109,11 +130,14 @@ def main():
         def publish_state(self):
             now = self.get_clock().now()
             with self.lock:
-                reading = self.battery.reading_at(now.nanoseconds / 1e9)
-            if reading is None:
-                return
-            stamp, remaining, charging = reading
+                readings = {robot: battery.reading_at(now.nanoseconds / 1e9)
+                            for robot, battery in self.batteries.items()}
+            for robot, reading in readings.items():
+                if reading is not None:
+                    self.publish_reading(now, reading, self.outputs[robot])
 
+        def publish_reading(self, now, reading, outputs):
+            stamp, remaining, charging = reading
             msg = BatteryState()
             msg.header.stamp = Time(nanoseconds=round(stamp * 1e9), clock_type=now.clock_type).to_msg()
             msg.present = True
@@ -125,8 +149,9 @@ def main():
             if charging:
                 msg.power_supply_status = (msg.POWER_SUPPLY_STATUS_FULL if remaining >= 1.0
                                            else msg.POWER_SUPPLY_STATUS_CHARGING)
-            self.publisher.publish(msg)
-            self.low.publish(Bool(data=remaining <= RESERVE))
+            battery, low = outputs
+            battery.publish(msg)
+            low.publish(Bool(data=remaining <= RESERVE))
 
     rclpy.init()
     node = None

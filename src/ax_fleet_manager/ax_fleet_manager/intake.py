@@ -9,7 +9,7 @@
 - ROS Topic·Service를 만들지 않는다(운영 /ax/fleet/receipt/observations·/ax/fleet/tasks/register 미연결).
 """
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import group_model as gm
 from . import inventory as inv
@@ -256,24 +256,38 @@ class ReceiptIntake:
 
             return _response(False, '', RECEIPT_EVENT_NOT_REGISTRABLE)
 
-        source, destination, reason = rc.resolve_locations(request, event, self.config)
+        source, destinations, reason = rc.resolve_location_options(request, event, self.config)
         if reason:
             return _response(False, '', reason)
 
         entry = self.store.inventory_entry(request['object_id'])
-        spec = self._build_spec(request, event, source, destination,
+        spec = self._build_spec(request, event, source, destinations[0],
                                 entry['revision'] + 1 if entry else 1)
         try:
             self.registry.check_admission(spec)
-            state = gm.new_group_state(spec, self.registry.mode, self.registry.live_kinds)
         except gm.SpecError as error:
             code = rc.OBJECT_BUSY if error.code == 'OBJECT_IN_ACTIVE_TASK' else error.code
             return _response(False, '', code)
 
         object_class = event['object_class'] if event else (entry['object_class'] if entry else '')
-        reason = self._inventory_rejection(entry, source, destination, object_class)
-        if reason:
-            return _response(False, '', reason)
+        first_rejection = None
+        for destination in destinations:
+            reason = self._inventory_rejection(entry, source, destination, object_class)
+            if not reason:
+                break
+            first_rejection = first_rejection or reason
+        else:
+            return _response(False, '', first_rejection or rc.NO_DESTINATION_RULE)
+
+        try:
+            if destination != spec.destination_location_id:
+                spec = replace(spec, destination_location_id=destination,
+                               destination_location_revision=self.registry.locations[destination])
+                self.registry.check_admission(spec)
+            state = gm.new_group_state(spec, self.registry.mode, self.registry.live_kinds)
+        except gm.SpecError as error:
+            code = rc.OBJECT_BUSY if error.code == 'OBJECT_IN_ACTIVE_TASK' else error.code
+            return _response(False, '', code)
 
         # 재고 항목(출발 지점) + 목적지 예약 + 작업 행: 같은 트랜잭션
         revision = self.store.put_inventory_entry({
@@ -307,7 +321,13 @@ class ReceiptIntake:
                 or entry['state'] not in (gm.INV_AT_SOURCE, gm.INV_AT_DESTINATION)):
             return inv.INVENTORY_MISMATCH
 
-        info = self.catalog.get(destination)
+        origin, info = self.catalog.get(source), self.catalog.get(destination)
+        if origin is None or info is None:
+            return 'UNKNOWN_LOCATION'
+        if source == destination or origin['purpose'] == 'WAIT' or info['purpose'] == 'WAIT':
+            return 'INVALID_TRANSFER_LOCATIONS'
+        if not origin['active']:
+            return inv.LOCATION_INACTIVE_CODE
         if not info['active']:
             return inv.LOCATION_INACTIVE_CODE
 

@@ -36,7 +36,7 @@ def task_status_fields(state):
         'transfer_id': state.transfer_id,
         'transfer_state': state.transfer_state,
         'hold_ids': list(state.hold_ids),
-        'failure_event_id': state.failure_event_id,
+        'failure_event_id': state.failure_event_id if state.task_state == gm.TASK_FAILED else '',
     }
 
 

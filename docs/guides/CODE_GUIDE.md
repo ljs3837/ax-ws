@@ -14,7 +14,7 @@ Start는 Ubuntu/Gazebo, Remote는 리모컨, Stop은 해당 AX 세션과 전용 
 전체 WSL 재시작은 확인창이 있는 `remote_controller/recover.ps1`에만 있다.
 일반 PowerShell·브라우저·다른 workspace의 프로세스를 일괄 종료하지 않는다.
 
-## A3 모의 실행기 코드·실행 경로 (김성민 W0)
+## A3 모의 실행기 코드·실행 경로 (W0)
 
 - `src/ax_task_executor/setup.py`: 두 노드의 `console_scripts` 등록.
 - `src/ax_task_executor/ax_task_executor/mock_executor.py`: `CONFIRM_LOAD` 요청 검사 → 진행 피드백 → 시험 결과 반환 → `/a3_mock/result_display` 발행.

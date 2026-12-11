@@ -70,7 +70,7 @@ V3_DDL = (
     ' task_id TEXT NOT NULL UNIQUE, object_id TEXT NOT NULL, state TEXT NOT NULL)',
 )
 # schema 4(W6): ETA 주행 표본. 주행 단계가 종료 상태에 처음 도달한 판정에서 실행당 1행.
-# 경로 길이·회전 수·통로 대기·장애물 밀도는 원천(D1·D3·B3)이 없어 항상 NULL로 둔다
+# 경로 길이·회전 수·장애물 밀도는 원천을 연결하기 전까지 NULL로 둔다.
 ETA_SAMPLE_COLUMNS = (
     ('execution_id', 'TEXT PRIMARY KEY'),
     ('task_id', 'TEXT NOT NULL'),
@@ -155,6 +155,7 @@ def state_to_dict(state):
         'physical_started': state.physical_started,
         'live_kinds': list(state.live_kinds),
         'evidence_used': [list(pair) for pair in state.evidence_used],
+        'start_after_tasks': list(state.start_after_tasks),
     }
 
 
@@ -181,6 +182,12 @@ def state_from_dict(data):
     steps = {k: gm.StepRun(**v) for k, v in data['steps'].items()}
     if set(steps) != {s.step_key for s in spec.steps}:
         raise StoreCorrupt('단계 기록과 계획 단계가 다르다')
+    start_after = data.get('start_after_tasks', [])
+    if (not isinstance(start_after, list) or len(start_after) > 64
+            or any(not isinstance(item, str) or not gm.ID_PATTERN.fullmatch(item)
+                   or item == spec.task_id for item in start_after)
+            or len(set(start_after)) != len(start_after)):
+        raise StoreCorrupt('Invalid saved task start dependencies')
 
     return gm.GroupState(
         spec=spec, mode=data['mode'], assignment=assignment,
@@ -196,7 +203,7 @@ def state_from_dict(data):
         object_assignment_generation=data.get('object_assignment_generation', 0),
         object_isolated=data.get('object_isolated', False),
         physical_started=data.get('physical_started', False),
-        live_kinds=live_kinds, evidence_used=evidence_used)
+        live_kinds=live_kinds, evidence_used=evidence_used, start_after_tasks=tuple(start_after))
 
 
 # 음수(-1 = 모름)는 NULL로 바꾼다
@@ -261,7 +268,7 @@ def eta_sample(state, plan_step, run):
         'duration_sim_s': _span(sent_s, done_s),
         'path_length_m': None,
         'turn_count': None,
-        'corridor_wait_s': None,
+        'corridor_wait_s': run.corridor_wait_s,
         'obstacle_density': None,
     }
 
@@ -276,18 +283,23 @@ class TaskStore:
         self.read_only = read_only
         self.schema_version = SCHEMA_VERSION
         self.uuid_factory = uuid_factory or (lambda: str(uuid.uuid4()))
+        self.db = None
 
         try:
             self.db = connect(path, timeout=busy_timeout_s, isolation_level=None)
             self.db.execute('PRAGMA synchronous=FULL')
             check = self.db.execute('PRAGMA integrity_check').fetchone()
+            if check is None or check[0] != 'ok':
+                raise StoreCorrupt(f'무결성 검사 실패: {check}')
+            self._init_schema()
         except sqlite3.DatabaseError as error:
+            if self.db is not None:
+                self.db.close()
             raise StoreCorrupt(f'원장 열기 실패: {error}') from error
-
-        if check is None or check[0] != 'ok':
-            raise StoreCorrupt(f'무결성 검사 실패: {check}')
-
-        self._init_schema()
+        except StoreError:
+            if self.db is not None:
+                self.db.close()
+            raise
 
     # 새 원장이면 표를 만들고, 기존 원장이면 schema 버전을 확인한다(schema 1·2·3은 한 트랜잭션 이주)
     def _init_schema(self):
@@ -445,7 +457,8 @@ class TaskStore:
             if row is None or row[0] != expected_revision:
                 raise StoreConflict(f'revision 불일치: {row and row[0]} != {expected_revision}')
 
-            was_completed = json.loads(row[1])['task_state'] == gm.TASK_COMPLETED
+            previous = json.loads(row[1])
+            was_completed = previous['task_state'] == gm.TASK_COMPLETED
 
             self.db.execute('UPDATE tasks SET revision=?, state_json=? WHERE task_id=?',
                             (state.revision, json.dumps(state_to_dict(state), sort_keys=True),
@@ -457,7 +470,18 @@ class TaskStore:
                 self._insert_intent(task_id, intent)
 
             self._sync_inventory(state)
-            self._record_eta_samples(json.loads(row[1]), state)
+            self._record_eta_samples(previous, state)
+            if event_kind in ('StepResult', 'GoalResponse'):
+                goal_uuid = payload.get('goal_uuid')
+                for run in state.steps.values():
+                    if not run.execution_id:
+                        continue
+                    before = previous['steps'][run.step_key]
+                    if event_kind == 'StepResult':
+                        if before.get('outcome', -1) == -1 and run.outcome != -1:
+                            self._update_dispatch_row(run.execution_id, run.status, payload)
+                    elif goal_uuid and run.goal_uuid == goal_uuid and run.status != before['status']:
+                        self._update_dispatch_row(run.execution_id, run.status, None)
 
             self._append_event(task_id, event_kind, {
                 'payload': payload, 'reasons': list(decision.reasons),
@@ -469,6 +493,21 @@ class TaskStore:
                 self._append_event(task_id, 'Completed', {
                     'mode': state.mode, 'live_kinds': list(state.live_kinds),
                     'evidence_used': [list(pair) for pair in state.evidence_used]})
+
+    def record_agent_schedule(self, updates, plan_id, plan_revision, snapshot_id):
+        with self._tx():
+            for previous, updated in updates:
+                task_id = previous.spec.task_id
+                cursor = self.db.execute(
+                    'UPDATE tasks SET revision=?, state_json=? WHERE task_id=? AND revision=?',
+                    (updated.revision, json.dumps(state_to_dict(updated), sort_keys=True),
+                     task_id, previous.revision))
+                if cursor.rowcount != 1:
+                    raise StoreConflict(f'Task changed during Agent scheduling: {task_id}')
+                self._append_event(task_id, 'AgentTaskOrder', {
+                    'plan_id': plan_id, 'plan_revision': plan_revision, 'snapshot_id': snapshot_id,
+                    'start_after_tasks': list(updated.start_after_tasks),
+                })
 
     # 주행 단계가 이번 판정에서 처음 종료 상태가 되면 ETA 표본 1행(같은 트랜잭션). 실행 ID가 기본 키라
     # 같은 실행의 두 번째 행은 충돌로 거부된다(상태가 이미 종료면 다시 기록하지 않으므로 생기지 않음)
@@ -572,13 +611,14 @@ class TaskStore:
     # 실행 기록 상태·결과 갱신(전송 완료·실패·결과)
     def update_dispatch(self, execution_id, status, result=None):
         with self._tx():
-            cursor = self.db.execute(
-                'UPDATE dispatches SET status=?, result_json=COALESCE(?, result_json)'
-                ' WHERE execution_id=?',
-                (status, json.dumps(result, sort_keys=True) if result is not None else None,
-                 execution_id))
-            if cursor.rowcount != 1:
-                raise StoreConflict(f'기록되지 않은 실행: {execution_id}')
+            self._update_dispatch_row(execution_id, status, result)
+
+    def _update_dispatch_row(self, execution_id, status, result):
+        cursor = self.db.execute(
+            'UPDATE dispatches SET status=?, result_json=COALESCE(?, result_json) WHERE execution_id=?',
+            (status, json.dumps(result, sort_keys=True) if result is not None else None, execution_id))
+        if cursor.rowcount != 1:
+            raise StoreConflict(f'기록되지 않은 실행: {execution_id}')
 
     # 실행 기록 하나
     def dispatch_row(self, execution_id):
@@ -782,6 +822,27 @@ class TaskStore:
         row = self.db.execute("SELECT value FROM meta WHERE key='inventory_revision'").fetchone()
 
         return int(row[0])
+
+    def inventory_snapshot_rows(self, previous_revision=None):
+        """Read the revision, item rows and active reservations from one SQLite snapshot."""
+        owns_transaction = not self.db.in_transaction
+        try:
+            if owns_transaction:
+                self.db.execute('BEGIN')
+            revision = self.inventory_revision()
+            result = None
+            if revision != previous_revision:
+                result = (revision, self.inventory_entries(), self._rows(
+                    "SELECT * FROM reservations WHERE state='ACTIVE' ORDER BY rowid"))
+            if owns_transaction:
+                self.db.execute('COMMIT')
+            return result
+        except BaseException as error:
+            if owns_transaction and self.db.in_transaction:
+                self.db.execute('ROLLBACK')
+            if isinstance(error, sqlite3.Error):
+                raise StoreError(f'재고 snapshot 읽기 실패: {error}') from error
+            raise
 
     # 작업 판정과 같은 트랜잭션: 그 작업이 소유한 재고 항목에 그룹 물체 상태를 반영하고 예약을 맞춘다.
     # 재고 항목이 없는 작업(명시 작업 입력·이전 원장)은 바꾸지 않는다

@@ -9,7 +9,11 @@ from ax_corridor_manager.policy import load_policy
 from ax_environment.regions import parse_regions
 from tf2_ros import Buffer, TransformListener
 
+from .execution_ids import CORRIDOR_APPROACH_SUFFIX, CORRIDOR_CROSSING_SUFFIX
 from .ports import PortError
+
+
+ORIGIN_OBSERVATION_LIMIT_S = 2.0
 
 
 class CorridorRouter:
@@ -61,7 +65,15 @@ class CorridorRouter:
 
     def prepare(self, navigation, intent, pose):
         """Build a passage only for a goal across the warehouse boundary."""
-        choice = self.select(self.robot_x(navigation.robot), pose['x'], intent.args['location_id'])
+        origin = self.robot_x(navigation.robot)
+        if self._side(pose['x']) is None:
+            raise PortError('D3_ROUTE_SIDE_UNAVAILABLE', uncertain=False)
+        if self._side(origin) is None:
+            return AwaitRouteOrigin(self, navigation, intent, pose)
+        return self._prepare_from(origin, navigation, intent, pose)
+
+    def _prepare_from(self, origin, navigation, intent, pose):
+        choice = self.select(origin, pose['x'], intent.args['location_id'])
         if choice is None:
             return None
         corridor, side = choice
@@ -73,18 +85,61 @@ class CorridorRouter:
         self.listener.unregister()
 
 
+class AwaitRouteOrigin:
+    """Wait briefly for a fresh warehouse-side observation before choosing a route."""
+
+    def __init__(self, router, navigation, intent, pose):
+        self.router, self.navigation, self.intent, self.pose = router, navigation, intent, pose
+        self.deadline = boottime() + ORIGIN_OBSERVATION_LIMIT_S
+        self.route = None
+        self.failure = ''
+
+    @property
+    def corridor_wait_s(self):
+        return self.route.corridor_wait_s if self.route is not None else None
+
+    def advance(self):
+        if self.route is not None:
+            progress = self.route.advance()
+            self.failure = self.route.failure
+            return progress
+        if self.failure or boottime() >= self.deadline:
+            self.failure = self.failure or 'D3_ROUTE_SIDE_UNAVAILABLE'
+            return 'failed'
+        origin = self.router.robot_x(self.navigation.robot)
+        if self.router._side(origin) is None:
+            return 'waiting_for_origin'
+        self.route = self.router._prepare_from(origin, self.navigation, self.intent, self.pose)
+        return 'ready' if self.route is None else 'approaching'
+
+    def abort(self, reason):
+        if self.route is None:
+            self.failure = reason
+        else:
+            self.route.abort(reason)
+
+    def close(self):
+        if self.route is not None:
+            self.route.close()
+
+    def inhibit_owned_goals(self, reason):
+        if self.route is not None:
+            self.route.inhibit_owned_goals(reason)
+
+
 class RoutePreparation:
     """Approach, stop, cross under D3 authority and leave the final goal to D2."""
 
     def __init__(self, node, navigation, regions, bounds, corridor, side, execution, tf_buffer):
         """Bind independent D1 approach and crossing legs to one D2 assignment."""
         self.navigation = navigation
+        self.clock = node.get_clock()
         self.assignment = {key: execution[key]
                            for key in ('assignment_id', 'assignment_generation')}
-        self.approach_id = execution['execution_id'] + ':d3-approach'
+        self.approach_id = execution['execution_id'] + CORRIDOR_APPROACH_SUFFIX
         self.crossing = CorridorCrossing(
             node, navigation, regions, corridor, side,
-            execution_id=execution['execution_id'] + ':d3-crossing',
+            execution_id=execution['execution_id'] + CORRIDOR_CROSSING_SUFFIX,
             **self.assignment, timeout_s=360.0, tf_buffer=tf_buffer,
         )
         west, south, east, north = bounds
@@ -96,6 +151,10 @@ class RoutePreparation:
         self.approach_sent = False
         self.staging_stop = False
         self.interrupted = False
+        self.entry_started_ns = None
+        self.entry_last_ns = None
+        self.entry_clock_valid = True
+        self.corridor_wait_s = None
 
     def abort(self, reason):
         """Stop the preparation without sending the final destination goal."""
@@ -104,6 +163,10 @@ class RoutePreparation:
             self.failure = reason
             self.crossing.abort(reason)
 
+    def inhibit_owned_goals(self, reason):
+        self.navigation.inhibit_execution(self.approach_id, reason)
+        self.navigation.inhibit_execution(self.crossing.execution_id, reason)
+
     def advance(self):
         """Advance on the LiveDevNode executor without blocking callbacks."""
         if self.phase == 'approaching':
@@ -111,13 +174,32 @@ class RoutePreparation:
                 self.abort('D3_APPROACH_TIMEOUT')
             self._advance_approach()
         if self.phase == 'crossing':
+            waiting_for_grant = self.crossing.phase == 'entry'
+            if waiting_for_grant:
+                self._observe_wait_clock(self.clock.now().nanoseconds)
             progress = self.crossing.advance()
+            if waiting_for_grant and self.crossing.grant_id:
+                stamp = self.clock.now().nanoseconds
+                self._observe_wait_clock(stamp)
+                if self.entry_clock_valid:
+                    self.corridor_wait_s = (stamp - self.entry_started_ns) / 1e9
             if progress == 'released':
                 self.phase = 'ready'
             elif progress == 'failed':
                 self.failure = self.crossing.failure
                 self.phase = 'failed'
+            elif progress == 'stopping' and boottime() >= self.crossing.deadline:
+                self.navigation.inhibit_execution(self.crossing.execution_id, 'D3_CROSSING_RESULT_UNCONFIRMED')
+                self.failure = self.crossing.failure or 'D3_CROSSING_RESULT_UNCONFIRMED'
+                self.phase = 'failed'
         return self.phase
+
+    def _observe_wait_clock(self, stamp):
+        if stamp <= 0 or (self.entry_last_ns is not None and stamp < self.entry_last_ns):
+            self.entry_clock_valid = False
+        if self.entry_started_ns is None:
+            self.entry_started_ns = stamp
+        self.entry_last_ns = stamp
 
     def _advance_approach(self):
         at_entrance = self.crossing.approach_observed()
@@ -138,9 +220,18 @@ class RoutePreparation:
 
         row = self.navigation.get_execution(self.approach_id)
         state = row['state'] if row else 'UNKNOWN'
+        if self.interrupted and state not in self.crossing.TERMINAL_NAV:
+            self.navigation.inhibit_execution(self.approach_id, self.failure)
+            self.phase = 'failed'
+            return
         if state == 'ACTIVE' and (at_entrance or self.interrupted):
             self.staging_stop = at_entrance
-            self.navigation.cancel(self.approach_id)
+            try:
+                self.navigation.cancel(self.approach_id)
+            except (RuntimeError, ValueError) as error:
+                self.failure = self.failure or f'D3_APPROACH_CANCEL:{error}'
+                self.phase = 'failed'
+                return
         if state not in self.crossing.TERMINAL_NAV:
             return
         if state not in ('ARRIVED', 'CANCELED') or (state == 'CANCELED' and not self.staging_stop):
@@ -148,6 +239,8 @@ class RoutePreparation:
             self.phase = 'failed'
             return
         if not self.navigation.recovery_status(self.approach_id)['stopped_after_terminal']:
+            if self.interrupted:
+                self.phase = 'failed'
             return
         if self.interrupted or not at_entrance:
             self.failure = self.failure or 'D3_ENTRANCE_NOT_CONFIRMED'

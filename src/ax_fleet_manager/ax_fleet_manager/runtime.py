@@ -10,14 +10,17 @@
 밀려나기 때문이다. 다른 사건 종류는 대상이 아니다.
 관측 버퍼는 원래 복원 때 버리는 값이고, 생략한 판정의 사유는 횟수만 메모리에 세고 처음 한 번 notes에 남긴다.
 """
+import math
+import sqlite3
 import time
 from collections import Counter
 from dataclasses import asdict, is_dataclass, replace
+from graphlib import CycleError, TopologicalSorter
 
 from . import group_model as gm
 from .group_events import (
-    Decision, DispatchFailed, DispatchReserved, DispatchSent, GoalResponse, ObservationReceived,
-    RouteStaging, StepResult, StoreFault, Tick,
+    AssignRoles, Decision, DispatchFailed, DispatchReserved, DispatchSent, ObservationReceived,
+    RouteStaging, StartTask, StoreFault, Tick,
 )
 from .group_machine import EngineLimits, content_view, mark_lock_reserved, restore_state
 from .ports import PortError
@@ -36,7 +39,7 @@ def _payload(event):
         return {}
 
     data = asdict(event)
-    return {k: (v if isinstance(v, (str, int, float, bool, type(None))) else str(v))
+    return {k: (v if isinstance(v, (str, int, float, bool, tuple, type(None))) else str(v))
             for k, v in data.items()}
 
 
@@ -73,6 +76,41 @@ def check_store_map_revision(states, map_revision):
                                f'{state.spec.task_id}: {state.spec.map_revision} != {map_revision}')
 
 
+def pristine_intake(state, dispatch_rows):
+    """A queued receipt can be offered for its first assignment in a new session."""
+    return (state.task_state == gm.TASK_QUEUED and state.assignment is None
+            and state.spec.input_source_id.startswith(('d2_receipt:', 'd2_register:'))
+            and state.transfer_state == gm.TRANSFER_NONE and not state.transfer_id
+            and not (state.inhibit or state.hold_ids or state.cancel_requested or state.failure_event_id
+                     or state.physical_started or state.object_isolated or state.evidence_used or dispatch_rows)
+            and state.object_state == gm.INV_AT_SOURCE
+            and all(run.status == 'PENDING' and not run.execution_id and not run.goal_uuid
+                    for run in state.steps.values()))
+
+
+SPARE_REBIND_INHIBIT = 'SPARE_INPUTS_REQUIRE_REBINDING'
+SPARE_AUTHORITY_INHIBIT = 'SPARE_AWAITING_D4_AUTHORITY'
+
+
+def spare_waiting_for_inputs(state):
+    return (state.assignment is not None and state.assignment.assignment_generation > 1
+            and state.task_state == gm.TASK_ASSIGNED and state.inhibit == [SPARE_REBIND_INHIBIT]
+            and not state.hold_ids and not state.cancel_requested and not state.physical_started
+            and state.transfer_state == gm.TRANSFER_NONE and state.object_state == gm.INV_AT_SOURCE
+            and all(run.status == 'PENDING' and not run.execution_id and not run.goal_uuid
+                    for run in state.steps.values()))
+
+
+def prestart_replacement_state(state):
+    return (state.task_state == gm.TASK_ASSIGNED and state.assignment is not None
+            and not (state.hold_ids or state.cancel_requested or state.physical_started
+                     or state.object_isolated or state.failure_event_id)
+            and state.transfer_state == gm.TRANSFER_NONE and not state.transfer_id
+            and state.object_state == gm.INV_AT_SOURCE
+            and all(run.status == 'PENDING' and not run.execution_id and not run.goal_uuid
+                    for run in state.steps.values()))
+
+
 # 원장 쓰기를 생략할 수 있는 사건 종류(관측·주기)
 SKIPPABLE_EVENTS = (ObservationReceived, Tick)
 
@@ -96,10 +134,13 @@ class GroupRuntime:
     # 이전 지도 revision 원장을 새 카탈로그로 열지 않는다)
     def __init__(self, store, ports, clock, map_revision, locations,
                  mode=gm.MODE_DEVELOPMENT_MOCK, max_tasks=64, live_kinds=(),
-                 limits=EngineLimits()):
+                 limits=EngineLimits(), source_pick_ready=None, resume_queued_intake=False,
+                 dispatch_blocker=None):
         self.store = store
         self.ports = ports
         self.clock = clock
+        self.source_pick_ready = source_pick_ready
+        self.dispatch_blocker = dispatch_blocker
         self.registry = GroupRegistry(map_revision, locations, max_tasks=max_tasks, mode=mode,
                                       live_kinds=live_kinds, limits=limits)
         self.fault = None
@@ -115,15 +156,19 @@ class GroupRuntime:
 
         # 복원 상태(관측 폐기·진행 중 단계 미확정·RESTORED_UNRECONCILED)를 먼저 원장에 남긴다
         for state in states:
-            restored = restore_state(state)
-            self._reconcile_dispatch_rows(restored)
+            rows = store.dispatch_rows(state.spec.task_id)
+            if resume_queued_intake and (pristine_intake(state, rows)
+                                         or not rows and (spare_waiting_for_inputs(state) or
+                                                          prestart_replacement_state(state)
+                                                          and state.inhibit == [SPARE_AUTHORITY_INHIBIT])):
+                restored = replace(state, observations={}, retired_sessions={}, last_sim_time_s=-1.,
+                                   revision=state.revision + 1)
+            else:
+                restored = restore_state(state)
+                reconcile_dispatch_rows(restored, rows)
             store.record_decision(state.spec.task_id, state.revision, Decision(restored),
                                   'Restore', {'previous_revision': state.revision})
             self.registry.commit(state.spec.task_id, restored)
-
-    # 원장의 예약·전송 기록과 복원 상태를 맞춘다
-    def _reconcile_dispatch_rows(self, state):
-        reconcile_dispatch_rows(state, self.store.dispatch_rows(state.spec.task_id))
 
     # 새 작업 수용: 검사 → 원장 기록 → 등록
     def admit(self, spec):
@@ -146,6 +191,154 @@ class GroupRuntime:
 
         return decision.next_state
 
+    def _dispatch_block_reason(self, state, now):
+        return self.dispatch_blocker(state, now) if self.dispatch_blocker is not None else ''
+
+    def start_dependencies_ready(self, state):
+        states = self.registry.states
+        return all(task_id in states and states[task_id].task_state == gm.TASK_COMPLETED
+                   for task_id in state.start_after_tasks)
+
+    def record_accepted_task_order(self, dependencies, *, plan_id, plan_revision, snapshot_id):
+        """Record added task boundaries from a current authenticated D4 decision."""
+        states = self.registry.states
+        if self.fault:
+            return 'RUNTIME_STORE_FAULT'
+        graph = {key: set(state.start_after_tasks) for key, state in states.items()}
+        updates = []
+        for task_id, predecessors in dependencies.items():
+            previous = states.get(task_id)
+            if (previous is None or previous.task_state != gm.TASK_QUEUED
+                    or previous.assignment is not None or previous.inhibit or previous.cancel_requested
+                    or previous.hold_ids or not predecessors <= states.keys()):
+                return 'AGENT_TASK_ORDER_STATE_CHANGED'
+            graph[task_id].update(predecessors)
+            required = tuple(sorted(graph[task_id]))
+            if required != previous.start_after_tasks:
+                spec = replace(previous.spec, schedule_revision=previous.spec.schedule_revision + 1)
+                updates.append((previous, replace(previous, spec=spec, revision=previous.revision + 1,
+                                                  start_after_tasks=required)))
+        try:
+            tuple(TopologicalSorter(graph).static_order())
+        except CycleError:
+            return 'AGENT_TASK_ORDER_CYCLE'
+        if not updates:
+            return 'AGENT_TASK_ORDER_ALREADY_RECORDED'
+        try:
+            self.store.record_agent_schedule(updates, plan_id, plan_revision, snapshot_id)
+        except StoreError as error:
+            self._enter_fault(updates[0][0].spec.task_id, f'STORE_WRITE_FAILED:{error}')
+            return 'STORE_WRITE_FAILED'
+        for _, updated in updates:
+            self.registry.commit(updated.spec.task_id, updated)
+        return 'AGENT_TASK_ORDER_RECORDED'
+
+    def inhibit_for_spare_authority(self, task_id):
+        state = self.registry.states[task_id]
+        now = self.clock()
+        if (self.fault or not now.time_valid or now.sim_time_s < state.last_sim_time_s
+                or not prestart_replacement_state(state) or state.inhibit):
+            return False
+        try:
+            if self.store.dispatch_rows(task_id):
+                return False
+            updated = replace(state, inhibit=[SPARE_AUTHORITY_INHIBIT], revision=state.revision + 1)
+            self.store.record_decision(task_id, state.revision, Decision(updated),
+                                       'SpareOldAssignmentInhibited', {'assignment': asdict(state.assignment)})
+        except StoreError as error:
+            self._enter_fault(task_id, f'STORE_SPARE_INHIBIT_FAILED:{error}')
+            return False
+        self.registry.commit(task_id, updated)
+        return True
+
+    def prepare_spare_assignment(self, task_id, role, candidate, departing_actuation,
+                                 required_capabilities, authorization):
+        """Persist a D4-authorized pre-start replacement without starting it."""
+        from .reassignment import SpareAssignmentAuthority, check_spare_reassignment
+
+        state = self.registry.states[task_id]
+        now = self.clock()
+        if (self.fault or not now.time_valid or now.sim_time_s < state.last_sim_time_s
+                or not prestart_replacement_state(state)
+                or state.inhibit not in ([], [SPARE_AUTHORITY_INHIBIT])):
+            return Decision(state, (), ('REASSIGNMENT_PRESTART_REQUIRED',))
+        try:
+            dispatched = self.store.dispatch_rows(task_id)
+        except StoreError as error:
+            fault = self._enter_fault(task_id, f'STORE_READ_FAILED:{error}')
+            return Decision(fault, (), ('STORE_READ_FAILED',))
+        if dispatched:
+            return Decision(state, (), ('REASSIGNMENT_PRIOR_DISPATCH',))
+        allowed, reasons = check_spare_reassignment(state, role, candidate, departing_actuation,
+                                                     required_capabilities, now, self.registry.states.values())
+        if not allowed:
+            return Decision(state, (), reasons)
+        previous = state.assignment
+        departing = previous.robot_for(role)
+        replacement_robot = candidate['robot_id']
+        if (not isinstance(authorization, SpareAssignmentAuthority) or authorization.task_id != task_id
+                or authorization.task_revision != state.spec.task_revision
+                or authorization.previous_assignment != previous
+                or authorization.departing_robot != departing or authorization.replacement_robot != replacement_robot
+                or not authorization.revocation_id or not authorization.replay_barrier_id
+                or not math.isfinite(authorization.expires_boottime_s)
+                or not 0 < authorization.expires_boottime_s - now.boottime_s):
+            return Decision(state, (), ('D4_REASSIGNMENT_AUTHORIZATION_REQUIRED',))
+        replacement = gm.Assignment(
+            authorization.next_assignment_id, previous.assignment_generation + 1,
+            replacement_robot if role == gm.MANIPULATOR else previous.manipulator_robot_id,
+            replacement_robot if role == gm.TRANSPORTER else previous.transporter_robot_id,
+        )
+        if replacement.assignment_id == previous.assignment_id:
+            return Decision(state, (), ('D4_REASSIGNMENT_ASSIGNMENT_ID_REUSED',))
+        root = authorization.next_root_execution_id
+        if (not isinstance(root, str) or not gm.ID_PATTERN.fullmatch(root)
+                or any(other.spec.root_execution_id == root for other in self.registry.states.values())):
+            return Decision(state, (), ('D4_REASSIGNMENT_EXECUTION_ROOT_REQUIRED',))
+        try:
+            gm.validate_assignment(replacement)
+        except gm.SpecError as error:
+            return Decision(state, (), (error.code,))
+        conflict = self.registry.assignment_conflict(task_id, replacement)
+        if conflict:
+            return Decision(state, (), (conflict,))
+        updated = replace(state, assignment=replacement, revision=state.revision + 1,
+                          spec=replace(state.spec, task_revision=state.spec.task_revision + 1, root_execution_id=root),
+                          observations={}, retired_sessions={}, inhibit=[SPARE_REBIND_INHIBIT])
+        decision = Decision(updated, (), ('REASSIGNMENT_RECORDED',))
+        try:
+            self.store.record_decision(task_id, state.revision, decision, 'SpareAssignmentPrepared', {
+                'previous_assignment': asdict(previous), 'assignment': asdict(replacement),
+                'previous_execution_root': state.spec.root_execution_id, 'execution_root': root,
+                'revocation_id': authorization.revocation_id, 'replay_barrier_id': authorization.replay_barrier_id,
+            })
+        except StoreError as error:
+            fault = self._enter_fault(task_id, f'STORE_WRITE_FAILED:{error}')
+            return Decision(fault, (), ('STORE_WRITE_FAILED',))
+        self.registry.commit(task_id, updated)
+        return decision
+
+    def finish_spare_rebind(self, task_id, expected_revision):
+        """Release the input-rebinding hold after the live port has matched its new inputs."""
+        state = self.registry.states[task_id]
+        now = self.clock()
+        if (self.fault or state.revision != expected_revision or not spare_waiting_for_inputs(state)
+                or not now.time_valid or now.sim_time_s < state.last_sim_time_s
+                or self._dispatch_block_reason(state, now)):
+            return False
+        try:
+            if self.store.dispatch_rows(task_id):
+                return False
+            updated = replace(state, inhibit=[], revision=state.revision + 1)
+            self.store.record_decision(task_id, state.revision, Decision(updated), 'SpareInputsRebound',
+                                       {'assignment_id': state.assignment.assignment_id,
+                                        'root_execution_id': state.spec.root_execution_id})
+        except StoreError as error:
+            self._enter_fault(task_id, f'STORE_REBIND_FAILED:{error}')
+            return False
+        self.registry.commit(task_id, updated)
+        return True
+
     # 사건 하나 처리. 원장 기록이 끝난 판정만 반영·전송한다
     def handle(self, task_id, event):
         if self.fault:
@@ -154,7 +347,14 @@ class GroupRuntime:
 
         now = self.clock()
         previous = self.registry.states[task_id]
-        decision = self.registry.evaluate(task_id, event, now)
+        if isinstance(event, (StartTask, AssignRoles)) and any(reason in previous.inhibit for reason in (
+                SPARE_AUTHORITY_INHIBIT, SPARE_REBIND_INHIBIT)):
+            return Decision(previous, (), ('SPARE_REPLACEMENT_PENDING',))
+        if isinstance(event, StartTask) and not self.start_dependencies_ready(previous):
+            return Decision(previous, (), ('WAITING_APPROVED_PREDECESSOR',))
+        ready = self.source_pick_ready is None or self.source_pick_ready(previous)
+        decision = self.registry.evaluate(task_id, event, now, source_pick_ready=ready,
+                                          dispatch_blocker=self._dispatch_block_reason(previous, now))
 
         if observation_only(previous, event, decision):
             return self._commit_without_store(task_id, previous, decision)
@@ -167,7 +367,6 @@ class GroupRuntime:
             return Decision(state, (), decision.reasons + ('STORE_WRITE_FAILED',))
 
         self.registry.commit(task_id, decision.next_state)
-        self._record_result(event, decision)
 
         for intent in decision.effects:
             self._execute(task_id, intent)
@@ -188,21 +387,6 @@ class GroupRuntime:
             self.skipped_observation_reasons[key] += 1
 
         return Decision(state, (), decision.reasons)
-
-    # 결과·수락 사건은 실행 기록 표에도 남긴다(goal UUID 결합 근거)
-    def _record_result(self, event, decision):
-        if not isinstance(event, (StepResult, GoalResponse)):
-            return
-
-        for run in decision.next_state.steps.values():
-            if run.goal_uuid != event.goal_uuid or not run.execution_id:
-                continue
-            try:
-                result = _payload(event) if isinstance(event, StepResult) else None
-                self.store.update_dispatch(run.execution_id, run.status, result)
-            except StoreError as error:
-                self._enter_fault(decision.next_state.spec.task_id,
-                                  f'STORE_WRITE_FAILED:{error}')
 
     # 의도 하나 실행: 예약 기록 → 전송. 미지원 포트·고장이면 보내지 않는다
     def _execute(self, task_id, intent):
@@ -236,9 +420,10 @@ class GroupRuntime:
         # 같은 판정의 앞선 의도가 실패·미확정이 되었으면 남은 의도도 보내지 않는다
         state = self.registry.states[task_id]
         run = state.steps[intent.step_key]
-        if state.inhibit or state.hold_ids or state.cancel_requested or run.status != 'INTENDED':
+        blocked = self._dispatch_block_reason(state, self.clock())
+        if state.inhibit or state.hold_ids or state.cancel_requested or blocked or run.status != 'INTENDED':
             if run.status == 'INTENDED':
-                self.handle(task_id, DispatchFailed(execution_id, False, 'BLOCKED_BEFORE_SEND'))
+                self.handle(task_id, DispatchFailed(execution_id, False, blocked or 'BLOCKED_BEFORE_SEND'))
             return
 
         # 주행은 D1이 goal UUID를 만든다(execution_id 결합). 로컬 작업은 D2가 먼저 예약한다
@@ -318,19 +503,32 @@ class GroupRuntime:
             state = self.registry.states[task_id]
             run = state.steps[intent.step_key]
             assignment = state.assignment
-            allowed = not (self.fault or state.inhibit or state.cancel_requested or state.hold_ids)
+            blocked = self._dispatch_block_reason(state, self.clock())
+            allowed = not (self.fault or state.inhibit or state.cancel_requested or state.hold_ids or blocked)
             allowed = (allowed and run.status == 'STAGING' and assignment is not None
                        and assignment.assignment_id == intent.execution['assignment_id']
                        and assignment.assignment_generation == intent.execution['assignment_generation'])
-            if not allowed:
-                route.abort('D3_ROUTE_NO_LONGER_AUTHORIZED')
-            phase = route.advance()
+            try:
+                if not allowed:
+                    route.abort(blocked or 'D3_ROUTE_NO_LONGER_AUTHORIZED')
+                phase = route.advance()
+            except (RuntimeError, ValueError, sqlite3.Error) as error:
+                del self.navigation_routes[execution_id]
+                reason = f'D3_ROUTE_STATE_UNAVAILABLE:{type(error).__name__}'
+                try:
+                    route.inhibit_owned_goals(reason)
+                except (RuntimeError, ValueError, sqlite3.Error) as hold_error:
+                    self.notes.append(('ROUTE_INHIBIT_FAILED', task_id, type(hold_error).__name__))
+                route.close()
+                if not self.fault:
+                    self._navigation_failed(task_id, execution_id, True, reason)
+                continue
             if phase not in ('ready', 'failed'):
                 continue
             del self.navigation_routes[execution_id]
             route.close()
             if phase == 'ready' and allowed:
-                self._send_final_navigation(task_id, intent, port)
+                self._send_final_navigation(task_id, intent, port, getattr(route, 'corridor_wait_s', None))
             elif not self.fault:
                 self._navigation_failed(task_id, execution_id, True, route.failure or 'D3_ROUTE_FAILED')
 
@@ -342,7 +540,7 @@ class GroupRuntime:
             return
         self.handle(task_id, DispatchFailed(execution_id, uncertain, reason))
 
-    def _send_final_navigation(self, task_id, intent, port):
+    def _send_final_navigation(self, task_id, intent, port, corridor_wait_s=None):
         execution_id = intent.execution['execution_id']
         try:
             goal_uuid = port.dispatch(intent, None)
@@ -357,7 +555,7 @@ class GroupRuntime:
             self._enter_fault(task_id, f'STORE_WRITE_FAILED:{error}')
             return
 
-        self.handle(task_id, DispatchReserved(execution_id, goal_uuid))
+        self.handle(task_id, DispatchReserved(execution_id, goal_uuid, corridor_wait_s))
         if self.fault:
             return
 

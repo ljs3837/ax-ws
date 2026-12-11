@@ -92,11 +92,14 @@ def validate_config(config, locations):
         if zone not in locations:
             raise gm.SpecError('UNKNOWN_LOCATION', zone)
 
-    for zone, destination in config.destination_rules.items():
+    for zone, rule in config.destination_rules.items():
         if zone not in config.receipt_zones:
             raise gm.SpecError('INVALID_CONFIG', f'입고 구역이 아닌 규칙: {zone}')
-        if destination not in locations or destination == zone:
-            raise gm.SpecError('INVALID_CONFIG', f'목적지 규칙: {zone}->{destination}')
+        destinations = configured_destinations(rule)
+        if (not destinations or len(destinations) > len(locations)
+                or any(not isinstance(value, str) or value not in locations or value == zone
+                       for value in destinations) or len(set(destinations)) != len(destinations)):
+            raise gm.SpecError('INVALID_CONFIG', f'목적지 규칙: {zone}->{rule}')
 
     if not 0.0 < config.min_identity_confidence <= 1.0:
         raise gm.SpecError('INVALID_CONFIG', 'min_identity_confidence')
@@ -251,22 +254,31 @@ def parse_request(data):
     return dict(data)
 
 
-# 출발·목적지 결정. 입고 사건 작업은 출발 = 입고 구역, 목적지가 비면 구역별 규칙 표
-def resolve_locations(request, event, config):
+def configured_destinations(rule):
+    if isinstance(rule, str):
+        return (rule,) if rule else ()
+    return tuple(rule) if isinstance(rule, (list, tuple)) else ()
+
+
+def resolve_location_options(request, event, config):
     source = request['source_location_id']
     if event is not None and source != event['zone_id']:
-        return None, None, SOURCE_MISMATCH
+        return None, (), SOURCE_MISMATCH
 
     if source == '':
-        return None, None, SOURCE_MISMATCH
+        return None, (), SOURCE_MISMATCH
 
     destination = request['destination_location_id']
-    if destination == '':
-        destination = config.destination_rules.get(source, '')
-        if destination == '':
-            return None, None, NO_DESTINATION_RULE
+    destinations = (destination,) if destination else configured_destinations(config.destination_rules.get(source))
+    if not destinations:
+        return None, (), NO_DESTINATION_RULE
+    return source, destinations, ''
 
-    return source, destination, ''
+
+# Keep the primary configured destination available to callers that only need policy lookup.
+def resolve_locations(request, event, config):
+    source, destinations, reason = resolve_location_options(request, event, config)
+    return source, destinations[0] if destinations else None, reason
 
 
 # ReceiptEvent 메시지 필드(관제·후속 ROS 연결용)

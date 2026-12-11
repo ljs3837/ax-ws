@@ -7,6 +7,8 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = '/ax/dev/team_sim/agent'
+SPARE_REQUEST = '/ax/dev/team_sim/spare/request'
+SPARE_DECISION = '/ax/dev/team_sim/spare/decision'
 ENCLAVES = '/ax/team_sim'
 PLANT_ENCLAVE = '/ax/gazebo_plant'
 TASKS = '/ax/dev/team_sim/fleet_tasks'
@@ -58,11 +60,12 @@ def make_policy(robots, include_plant=False):
                             else f'{prefix}/load/state')
     mode_service = ROOT + '/set_mode'
     budget_service = ROOT + '/query_budget'
-    add('d4', 'd4_team_advisory', [snapshot, *shared, *scoped], [plan, reasoning, *proposals, *observations],
+    add('d4', 'd4_team_advisory', [snapshot, *shared, *scoped, SPARE_DECISION],
+        [plan, reasoning, *proposals, *observations, SPARE_REQUEST],
         replies=[mode_service, budget_service])
     add('operator', 'ax_gazebo_agent_operator', [], [], requests=[mode_service, budget_service])
     for robot, proposal in zip(robots, proposals):
-        add(robot, f'e2_{robot}', [proposal], [f'{ROOT}/{robot}/snapshot', ROOT + '/receive_state'])
+        add(robot, f'e2_{robot}', [proposal], [f'{ROOT}/{robot}/snapshot', *shared])
     if include_plant:
         enclave = ET.SubElement(enclaves, 'enclave', path=PLANT_ENCLAVE)
         profile = ET.SubElement(ET.SubElement(enclave, 'profiles'), 'profile',
@@ -71,9 +74,10 @@ def make_policy(robots, include_plant=False):
         dev_topics = [TASKS, '/ax/dev/d2/*', '/ax/fleet/corridor/*']
         shared_topics = ['/clock', '/tf', '/tf_static', '/map', '/map_updates', '/map_server/*',
                          '/diagnostics', '/rosout', '/parameter_events']
-        _permissions(profile, 'topics', 'publish', 'topic', robot_topics + dev_topics + shared_topics)
-        _permissions(profile, 'topics', 'subscribe', 'topic',
-                     robot_topics + dev_topics + shared_topics + ['/ax/fleet/tasks'])
+        _permissions(profile, 'topics', 'publish', 'topic', robot_topics + dev_topics + shared_topics
+                     + [SPARE_REQUEST])
+        _permissions(profile, 'topics', 'subscribe', 'topic', robot_topics + dev_topics + shared_topics
+                     + ['/ax/fleet/tasks', snapshot, plan, *shared, *proposals, SPARE_DECISION])
         services = robot_topics + ['/ax/dev/d2/*', '/ax/fleet/corridor/*', '/map_server/*',
                                   '/corridor_manager/*', '/d4_assignment_checks/*']
         for direction in ('request', 'reply'):

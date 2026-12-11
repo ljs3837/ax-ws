@@ -73,10 +73,16 @@ ATTACH_TOOLS = {"epick", "suction"}
 MODEL_ARGUMENTS = {
     "world": "planned/ax_warehouse.world",
     "test_fixture_world": "",
+    "stage_receipt_sample": "false",
+    "receipt_sample_layout": "{}",
+    "arm_spawn_profiles_file": "",
+    "simulation_manifest_file": "",
     "robots": "2",
     "robot_ids": "",
     "gui": "true",
     "sensors": "true",
+    "shared_sim_battery": "false",
+    "separate_camera_bridge": "false",
     "tool": "epick",
     "payload_mass": "0.0",
 }
@@ -120,6 +126,7 @@ LAUNCH_ARGUMENTS = {
     **{name: "false" for name in SAFETY_FLAG_ARGUMENTS},
     **{name: "" for name in SAFETY_FILE_ARGUMENTS},
     "safety_fleet_tasks_topic": "/ax/fleet/tasks",
+    "tool_command_journal_dir": "",
 }
 
 
@@ -202,7 +209,7 @@ def controller_spawners(robot_id, arm):
 
 
 # 팔 로봇의 공구 노드와 플러그인 사이 브리지를 만든다. ]는 ROS→Gazebo, [는 Gazebo→ROS다.
-def tool_nodes(robot_id):
+def tool_nodes(robot_id, journal_file='', *, actuation_source=''):
     namespace = f"/ax/{robot_id}"
 
     tool_bridge = Node(
@@ -226,6 +233,9 @@ def tool_nodes(robot_id):
         parameters=[{
             "robot_id": robot_id,
             "use_sim_time": True,
+            "command_journal_file": journal_file,
+            "actuation_source_id": actuation_source,
+            "require_plugin_stamp": True,
         }],
         output="screen",
     )
@@ -394,6 +404,10 @@ def launch_setup(context):
 
     # 시작 전에 safety 인자를 모두 검사한다.
     safety_includes = safety_actions(values, robot_ids, models) if safety else {}
+    journals = None
+    if tool_attach and values['tool_command_journal_dir']:
+        journals = Path(values['tool_command_journal_dir']).expanduser().resolve()
+        journals.mkdir(parents=True, exist_ok=True)
 
     # Gazebo가 ax_control의 흡착 플러그인 라이브러리를 찾도록 경로를 더한다.
     plugin_path = os.pathsep.join(filter(None, [
@@ -430,7 +444,8 @@ def launch_setup(context):
             actions.extend(safety_includes[robot_id])
 
         if arm and tool_attach:
-            actions.extend(tool_nodes(robot_id))
+            actions.extend(tool_nodes(robot_id, str(journals / f'{robot_id}.sqlite') if journals else '',
+                                      actuation_source='a4_safety_gate' if values['safety'].lower() == 'true' else ''))
 
     return actions
 

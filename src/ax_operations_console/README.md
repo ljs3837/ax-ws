@@ -24,6 +24,9 @@ ros2 launch ax_operations_console console.launch.py
 | `robots_file` | `config/console_robots_dev.yaml` | 로봇 목록. 화면에 "출처: 개발 설정"으로 표시한다 |
 | `map_yaml` | ax_localization `maps/ax_warehouse/map.yaml` | 지도 파일은 읽기만 한다 |
 | `with_fixture`·`fixture_file` | false·ax_fleet_manager `dev_fixture_transfer.json` | 개발 launch 전용 |
+| `eta_store`·`eta_model_dir`·`eta_catalog_file` | 비어 있음 | 개발용 주행 구간 ETA. 세 인자를 함께 지정 |
+| `receipt_history_store` | 비어 있음 | 개발 입고 Topic과 함께 지정하면 재시작한 관제가 D2 원장의 최근 입고를 읽기 전용으로 불러옴 |
+| `d2_report_file` | 비어 있음 | 통합 개발 런치에서 D2의 최근 대기 사유를 작업 목록에 표시 |
 
 노드 매개변수 `future_tolerance_s`(0.1)와 `display_grace_s`(0.5)는 launch 인자로 내놓지 않았다.
 바꿀 때는 `--ros-args -p`로 준다.
@@ -39,8 +42,12 @@ ros2 launch ax_operations_console console.launch.py
 | 로컬 작업 | `/ax/<robot>/executor/status` | 3.0 | A3(개발 모의 실행기 포함) |
 | 지도 위 위치 | `/ax/<robot>/amcl_pose` | 5.0(표시 기준) | B2 AMCL. 계약 4절 표 밖 표시 전용 |
 | 배터리 | `/ax/<robot>/battery_state` | 5.0(표시 기준) | 모의 배터리. 계약 4절 표 밖 표시 전용(best effort로 구독) |
+| 등록 지점·재고 | `/ax/fleet/inventory` 또는 개발 인자 `inventory_topic` | 상태 메타데이터 기준 | D2 InventorySnapshot |
+| 적재 근거 | `/ax/<robot>/load/state` | 상태 메타데이터 기준 | A3 LoadState. 개발 인자 `show_load_state` |
+| 최근 입고 이력 | 개발 인자 `receipt_event_topic` | 수신 이벤트 최근 32건 | D2 ReceiptEvent |
+| 운영 모드·보류·미종료 실패·로봇 가용성 | `/ax/fleet/agent/snapshot` 또는 개발 인자 `fleet_snapshot_topic` | 3.0 | D4 FleetSnapshot |
 
-원천이 없는 항목(운영 모드, 보류, 실패 이력, 적재 `load/state`, `FleetSnapshot.robots`)은 화면 아래에 "원천 없음"으로 적는다.
+실패 전체 이력과 구독을 설정하지 않은 항목은 화면 아래에 "원천 없음"으로 적는다.
 값을 지어내지 않는다.
 로봇 목록과 가동 로봇 정의는 `RobotSummary`(D4)가 생기면 그것으로 바꾼다.
 

@@ -14,7 +14,7 @@
 - 두 로봇의 15 sim s 관측에서 RGB-D 최근접 시각 차 0, 관측 입력/출력 stamp 불일치 0.
   정격률·장시간·4대·실물 성능의 승인 근거는 아니다.
 
-## 양현승 — B2·A2·C2
+## A2·B2·C2 소비 인터페이스
 
 - 전후 LiDAR: `front_lidar/scan_filtered`, `rear_lidar/scan_filtered`, LaserScan·m, 10 Hz(sim).
 - C2용 깊이·점군: `front_rgbd/processed/depth_image`, `front_rgbd/processed/points`,
@@ -26,7 +26,7 @@
 - 함께 확인할 것: 현재 월드·지도 revision·센서 장착/프레임·TF 시각 대응,
   B2 신뢰성 저하와 재위치 뒤 D1 허용 조건. 실제 연결은 W3 시험에서 확인한다.
 
-## 김성민 — B3·A3
+## A3·B3 소비 인터페이스
 
 - B3 관측에 사용할 로봇 frame·map revision은 B2와 대조한다. 센서 거리 검사 통과는 영역 승인이 아니다.
 - cargo_contact는 원시 접촉 관측이며 적재 STOWED/EMPTY/LOST 판정 자체가 아니다.

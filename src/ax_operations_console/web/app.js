@@ -4,7 +4,7 @@
 'use strict';
 
 const FRESH = {ok: '정상', stale: '만료', missing: '미수집', invalid: '무효', no_source: '원천 없음'};
-const ITEM = {actuation: '구동', safety: '안전', health: '위치 신뢰', executor: '로컬 작업', pose: '위치', battery: '배터리'};
+const ITEM = {actuation: '구동', safety: '안전', health: '위치 신뢰', executor: '로컬 작업', pose: '위치', battery: '배터리', load: '적재'};
 // 상태값 → [상태색 클래스, 아이콘 모양]
 const STATE_STYLE = {
   RUNNING: ['st-ok', 'play'], STOPPED: ['st-info', 'square'], STOPPING: ['st-warn', 'tri'], STOP_REQUESTED: ['st-warn', 'tri'],
@@ -153,6 +153,12 @@ function buildSkeleton(view) {
     <div class="panel center"><h3>현장 뷰 <span class="sub" id="map-name">지도 파일 기준 · 위치는 amcl_pose(표시 전용)</span></h3><div class="view" id="view"></div>
       <div class="legend" id="legend"></div></div>
     <div class="panel side"><h3>작업 목록 <span class="sub" id="task-fresh"></span></h3><div class="scroll" id="tasks"></div>
+      <details class="inventory" id="inventory" hidden><summary>재고·등록 지점 <span id="inventory-fresh"></span></summary>
+        <div class="scroll" id="inventory-rows"></div></details>
+      <details class="inventory" id="receipt-history" hidden><summary>입고 관측 이력</summary>
+        <div class="scroll" id="receipt-rows"></div></details>
+      <details class="inventory" id="fleet-status" hidden><summary>운영 모드·보류 <span id="fleet-fresh"></span></summary>
+        <div class="scroll" id="fleet-rows"></div></details>
       <div class="foot" id="no-source"></div></div>
   </main>
   <section class="cards" id="cards"></section>
@@ -205,19 +211,109 @@ function renderTasks(snap) {
   if (!t.value.length) { $('tasks').innerHTML = '<div style="padding:var(--pad)" class="muted">작업 없음(빈 목록 수신)</div>'; return; }
   const eta = snap.travel_eta || {};
   const showEta = Object.keys(eta).length > 0;
+  const waiting = snap.d2_waiting || {};
+  const waitingLabels = {
+    WAITING_PREPARED_FILES: '실행 입력 준비 중',
+    WAITING_APPROVED_TRAJECTORIES: '검증 궤적 대기',
+    WAITING_MATCHING_ASSIGNMENT: '작업별 실행 묶음 대기',
+    WAITING_PLACEMENT_LOCATION: '목적지 배치 설정 필요',
+    WAITING_PLACEMENT_OBJECT_GEOMETRY: '배치 확인용 상자 형상 필요',
+    INTAKE_LOCATION_REVISION_MISMATCH: '입고 작업과 등록 지점 버전 불일치',
+    WAITING_VALID_ROBOT_PAIR: '조작·운송 로봇 확인 필요',
+    WAITING_CONFIGURED_INTAKE_CAMERA: '조작 카메라 설정 필요',
+    WAITING_FREE_ROBOT_PAIR: '로봇 사용 가능 대기',
+    WAITING_REPLACEMENT_BUNDLE: '예비 로봇용 궤적·예산 대기',
+    SPARE_AWAITING_D4_AUTHORITY: '기존 로봇 배정 보류 · D4 교체 결정 대기',
+    D4_ROBOT_ASSIGNMENT_UNCONFIRMED: 'D4의 새 배정 상태 대기',
+    WAITING_APPROVED_PREDECESSOR: '승인된 선행 작업 완료 대기',
+    WAITING_D1_OR_A3: '주행 또는 로컬 작업 준비 중',
+    MISSING_OR_CONFLICTING_C4_BUDGET: '유효한 조작 예산 대기',
+    WAITING_SOURCE_SURFACE: '출발 지점 집기 관측 대기',
+    D4_HOLD_LIST_UNAVAILABLE: 'D4 보류 상태 수신 대기',
+    D4_HOLD_ACTIVE: 'D4 작업 보류',
+    HOLD_ACTIVE: '작업 보류',
+    D4_FLEET_UNAVAILABLE: 'D4 로봇 목록 수신 대기',
+    D4_INVENTORY_UNCONFIRMED: 'D4 재고 확인 대기',
+    D4_LOCATION_UNCONFIRMED: 'D4 등록 지점 확인 대기',
+    D4_TASK_ASSIGNMENT_UNCONFIRMED: 'D4 작업 상태 확인 대기',
+    D4_ROBOT_UNCONFIRMED: 'D4 로봇 등록 확인 대기',
+    D4_ROBOT_UNAVAILABLE: '로봇 사용 가능 대기',
+    D4_ROBOT_CAPABILITY_UNCONFIRMED: '로봇 기능 확인 대기',
+  };
   function legEta(taskId) {
     if (!showEta) return '';
     const estimates = eta[taskId] || [];
-    return '<td class="small">' + (estimates.map(leg =>
-      `${esc(leg.robot_id)} ${esc(Math.round(leg.sim_s))}초 · ${esc(leg.source === 'MODEL' ? '모델' : '기준선')}`
-    ).join('<br>') || '—') + '</td>';
+    return '<td class="small">' + (estimates.map(leg => {
+      const remaining = Number.isFinite(leg.remaining_sim_s) ? `약 ${Math.ceil(leg.remaining_sim_s)}초`
+        : Number.isFinite(leg.elapsed_sim_s) ? '예상 시간 초과' : '—';
+      return `${esc(leg.robot_id)} ${esc(remaining)} · ${esc(leg.source === 'MODEL' ? '모델' : '기준선')}`;
+    }).join('<br>') || '—') + '</td>';
   }
   $('tasks').innerHTML = '<table class="grid"><tr><th>작업</th><th>상태</th><th>인계</th><th>조작/운송</th>'
-    + (showEta ? '<th title="현재 주행 구간의 전체 예상 소요 시간">주행 ETA (sim)</th>' : '')
+    + (showEta ? '<th title="현재 주행 구간에서 예상되는 남은 시뮬레이션 시간">주행 ETA (sim)</th>' : '')
     + '</tr>' + t.value.map(x =>
-    `<tr><td class="num">${esc(x.task_id)}</td><td>${badge(x.state)}</td><td>${badge(x.transfer)}</td>
+    `<tr><td class="num">${esc(x.task_id)}</td><td>${badge(x.state)}
+     ${waiting[x.task_id] ? `<div class="small muted" title="${esc(waiting[x.task_id])}">${esc(waitingLabels[waiting[x.task_id]] || waiting[x.task_id])}</div>` : ''}</td><td>${badge(x.transfer)}</td>
      <td class="small">${esc(x.manipulator || '—')} / ${esc(x.transporter || '—')}</td>${legEta(x.task_id)}</tr>`
   ).join('') + '</table>';
+}
+
+function renderInventory(snap) {
+  const inventory = snap.inventory;
+  $('inventory').hidden = !inventory;
+  if (!inventory) return;
+  const status = shown(inventory);
+  $('inventory-fresh').innerHTML = `${dot(inventory)} ${FRESH[status]}`;
+  if (status !== 'ok') {
+    $('inventory-rows').innerHTML = notValue(status, inventory.reason);
+    return;
+  }
+  const {items, locations, map_revision, truncated} = inventory.value;
+  const objects = items.map(item => `<tr><td>${esc(item.id)}</td><td>${esc(item.state)}${item.isolated ? ' · 격리' : ''}</td>
+    <td>${esc(item.carrier_robot_id || item.location_id || '—')}</td></tr>`).join('');
+  const places = locations.map(location => `<tr><td>${esc(location.id)}</td><td>${esc(location.state)}</td>
+    <td>${esc(location.purpose)} · ${esc(location.capacity)}개</td></tr>`).join('');
+  $('inventory-rows').innerHTML = `<div class="inventory-meta">지도 rev ${esc(map_revision)}${truncated ? ' · 일부 항목만 표시' : ''}</div>
+    ${objects ? '<table class="grid"><tr><th>물품</th><th>상태</th><th>위치·운반 로봇</th></tr>' + objects + '</table>' : '<div class="inventory-meta">등록 물품 없음</div>'}
+    ${places ? '<table class="grid"><tr><th>등록 지점</th><th>상태</th><th>용도·용량</th></tr>' + places + '</table>' : ''}`;
+}
+
+function renderReceipts(snap) {
+  $('receipt-history').hidden = !snap.receipt_history;
+  if (!snap.receipt_history) return;
+  const names = {PENDING_IDENTIFICATION: '식별 대기', TASK_CREATED: '작업 생성', DUPLICATE: '기존 관측', REJECTED: '거절'};
+  const rows = snap.receipt_history.map(row => `<tr><td>${esc(row.zone)}</td><td>${esc(names[row.state] || row.state)}</td>
+    <td>${esc(row.object_id || '미식별')}</td><td>${esc(row.task_id || '—')}</td>
+    <td>${esc(row.source || row.reason || '—')}</td></tr>`).join('');
+  $('receipt-rows').innerHTML = rows ? '<table class="grid"><tr><th>구역</th><th>입고</th><th>물품</th><th>작업</th><th>출처·사유</th></tr>' + rows + '</table>'
+    : '<div class="inventory-meta">수신한 사건 없음</div>';
+}
+
+function renderFleet(snap) {
+  const fleet = snap.fleet;
+  $('fleet-status').hidden = !fleet;
+  if (!fleet) return;
+  $('fleet-fresh').innerHTML = `${dot(fleet)} ${FRESH[shown(fleet)]}`;
+  if (shown(fleet) !== 'ok') {
+    $('fleet-rows').innerHTML = notValue(shown(fleet), fleet.reason);
+    return;
+  }
+  const {snapshot_id, holds, failures, robots, missing_sources} = fleet.value;
+  const operation = snap.operation;
+  const mode = operation && shown(operation) === 'ok' ? operation.value : null;
+  const current = mode ? `모드 ${esc(mode.mode)} · 시스템 ${esc(mode.system)}${mode.restoring ? ' · 복원 중' : ''}`
+    + (mode.reason ? ` · ${esc(mode.reason)}` : '') : '운영 모드 미확인';
+  const holdRows = holds.map(row => `<tr><td>${esc(row.task_id || row.id)}</td><td>${esc(row.state)}</td>
+    <td>${esc(row.reason || '—')}</td></tr>`).join('');
+  const failuresRows = failures.map(row => `<tr><td>${esc(row.robot_id || row.task_id || row.id)}</td>
+    <td>${esc(row.reason || '—')}</td><td>${row.review ? '사후 검토' : '—'}</td></tr>`).join('');
+  const robotRows = robots.map(row => `<tr><td>${esc(row.robot_id)}</td><td>${esc(row.role || '—')}</td>
+    <td>${esc(row.availability)}</td><td>${esc(row.generation || '—')}</td></tr>`).join('');
+  $('fleet-rows').innerHTML = `<div class="inventory-meta">${current} · 스냅샷 ${esc(snapshot_id)}</div>
+    ${missing_sources.length ? `<div class="inventory-meta">미수집 ${esc(missing_sources.join(', '))}</div>` : ''}
+    ${holds.length ? `<table class="grid"><tr><th>보류 작업</th><th>상태</th><th>사유</th></tr>${holdRows}</table>` : '<div class="inventory-meta">수신한 보류 없음</div>'}
+    ${failures.length ? `<table class="grid"><tr><th>실패 대상</th><th>사유</th><th>알림</th></tr>${failuresRows}</table>` : ''}
+    ${robots.length ? `<table class="grid"><tr><th>로봇</th><th>역할</th><th>가용성</th><th>배정 세대</th></tr>${robotRows}</table>` : ''}`;
 }
 
 // 필드 값(표시 정상일 때만 값)
@@ -240,8 +336,9 @@ function renderCards(snap) {
       ${f('구동', it.actuation, fieldValue(it.actuation, v => badge(v.state)))}
       ${f('허가', it.actuation, fieldValue(it.actuation, permit))}
       ${f('안전', it.safety, fieldValue(it.safety, v => `${badge(v.level)} <span class="small muted">${esc(v.reason)}</span>`))}
-      ${f('위치 신뢰', it.health, fieldValue(it.health, v => `${badge(v.state)} <span class="small muted num">σ ${v.position_std_m} m</span>`))}
+      ${f('위치 신뢰', it.health, fieldValue(it.health, v => `${badge(v.state)} <span class="small muted num">σ ${v.position_std_m ?? '—'} m</span>`))}
       ${f('배터리', it.battery, fieldValue(it.battery, batteryBar))}
+      ${it.load ? f('적재', it.load, fieldValue(it.load, v => `${esc(v.state)} ${esc(v.object_id)}`)) : ''}
       ${f('배정·인계', asg, assignText(asg))}
     </div>`;
   }).join('');
@@ -256,8 +353,9 @@ function detailValue(kind, it) {
   if (shown(it) !== 'ok') return notValue(shown(it), it.reason);
   const v = it.value;
   if (kind === 'actuation') return `${badge(v.state)} ${permit(v)}`;
-  if (kind === 'safety') return `${badge(v.level)} ${esc(v.reason)} · 상한 ${v.max_linear_speed} m/s`;
-  if (kind === 'health') return `${badge(v.state)} σ ${v.position_std_m} m`;
+  if (kind === 'safety') return `${badge(v.level)} ${esc(v.reason)} · 상한 ${v.max_linear_speed ?? '—'} m/s`;
+  if (kind === 'health') return `${badge(v.state)} σ ${v.position_std_m ?? '—'} m${Number.isFinite(v.anomaly_score) ? ` · 진단 ${esc(v.anomaly_score)}` : ''}`;
+  if (kind === 'load') return `${esc(v.state)} · ${esc(v.object_id || '—')} · ${esc(v.source)}`;
   if (kind === 'executor') return `${esc(v.task_id || '—')} · ${esc(v.local_phase || '—')}${v.paused ? ' · 일시 정지' : ''} · 마지막 ${badge(v.last_result)}`;
   if (kind === 'pose') return `<span class="num">x ${v.x.toFixed(2)} · y ${v.y.toFixed(2)} · yaw ${v.yaw.toFixed(2)}</span> ${esc(v.frame)}`;
   if (kind === 'battery') return batteryBar(v);
@@ -298,6 +396,9 @@ function renderAll(snap) {
   $('clock').textContent = new Date().toLocaleTimeString('ko-KR', {hour12: false});
   renderKpi(snap);
   renderTasks(snap);
+  renderInventory(snap);
+  renderReceipts(snap);
+  renderFleet(snap);
   renderCards(snap);
   const open = document.querySelector('.detail details')?.open;
   renderDetail();

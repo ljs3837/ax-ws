@@ -78,14 +78,18 @@ def load_intake_file(path):
         raise ConfigError('설정 키는 정확히 receipt·catalog')
 
     receipt = data['receipt']
-    if not isinstance(receipt, dict) or set(receipt) != set(RECEIPT_KEYS):
-        raise ConfigError(f'receipt 키는 정확히 {RECEIPT_KEYS}')
+    if (not isinstance(receipt, dict) or not set(RECEIPT_KEYS) <= set(receipt)
+            or set(receipt) - set(RECEIPT_KEYS) - {'allow_ground_truth', 'team_id'}
+            or type(receipt.get('allow_ground_truth', True)) is not bool):
+        raise ConfigError(f'입고 설정은 {RECEIPT_KEYS}와 선택 allow_ground_truth·team_id를 받는다')
 
     config = rc.ReceiptConfig(
         receipt_zones=tuple(receipt['receipt_zones']),
         destination_rules=dict(receipt['destination_rules']),
         min_identity_confidence=float(receipt['min_identity_confidence']),
-        max_observation_age_s=float(receipt['max_observation_age_s']))
+        max_observation_age_s=float(receipt['max_observation_age_s']),
+        allow_ground_truth=receipt.get('allow_ground_truth', True),
+        team_id=receipt.get('team_id', 'team_dev'))
 
     return config, parse_catalog(data['catalog'])
 
@@ -127,7 +131,7 @@ class ReceiptIntakeDevNode(Node):
     """개발 입고 노드. 원장은 쓰기 가능하게 연다(작업 목록 출력 노드는 읽기 전용)."""
 
     # 매개변수·이름 검사 → 원장·접수기 준비 → 구독·서비스·발행자 생성 → 해석된 이름 재검사
-    def __init__(self, runtime=None, parameter_overrides=None):
+    def __init__(self, runtime=None, parameter_overrides=None, *, registered_catalog=None):
         self.owns_store = runtime is None
         super().__init__('d2_dev_intake', use_global_arguments=self.owns_store,
                          parameter_overrides=parameter_overrides)
@@ -139,6 +143,7 @@ class ReceiptIntakeDevNode(Node):
                            / 'config' / 'dev_intake.json')
         intake_file = self.declare_parameter('intake_file', default_file).value
         period = self.declare_parameter('publish_period_s', 1.0).value
+        resume_queued_intake = self.declare_parameter('resume_queued_intake', False).value
         names = {k: self.declare_parameter(k, v).value for k, v in DEFAULT_NAMES.items()}
 
         live_kinds = node_mode(mode, live_kinds)
@@ -155,11 +160,13 @@ class ReceiptIntakeDevNode(Node):
             self.runtime = GroupRuntime(self.store, {}, self._intake_clock,
                                         map_revision=self.catalog.map_revision,
                                         locations=self.catalog.revisions(), mode=mode,
-                                        live_kinds=live_kinds)
+                                        live_kinds=live_kinds, resume_queued_intake=resume_queued_intake)
         else:
             if (self.catalog.map_revision != runtime.registry.map_revision
                     or self.catalog.revisions() != runtime.registry.locations):
                 raise ConfigError('Intake and live catalogs must use the same registered location revisions')
+            if registered_catalog is not None and self.catalog.locations != registered_catalog.locations:
+                raise ConfigError('Intake and live catalogs disagree on registered location details')
             self.runtime, self.store = runtime, runtime.store
         self.intake = ReceiptIntake(self.runtime, config, self.catalog)
         self.session_id = uuid.uuid4().hex
@@ -181,6 +188,8 @@ class ReceiptIntakeDevNode(Node):
         self.create_service(RegisterTask, names['register_service'], self._on_register)
 
         self.last_revision = None
+        self.last_inventory_fields = None
+        self.last_validity = None
         # 시계가 유효하지 않아(ROS 시각 0, use_sim_time에서 /clock 수신 전) 건너뛴 재고 발행 횟수
         self.skipped_invalid_clock = 0
         # 재고 1 Hz 재발행은 STEADY 시계로 잰다(use_sim_time이어도, 시계 역행에 흔들리지 않게). stamp는 ROS 시간
@@ -195,7 +204,7 @@ class ReceiptIntakeDevNode(Node):
     # 접수기 시계: CLOCK_BOOTTIME과 ROS 시각(Node._clock 속성과 이름이 겹치지 않게 한다)
     def _intake_clock(self):
         now = self.get_clock().now().nanoseconds * 1e-9
-        return gm.ClockSnapshot(time.clock_gettime(time.CLOCK_BOOTTIME), now, True)
+        return gm.ClockSnapshot(time.clock_gettime(time.CLOCK_BOOTTIME), now, now > 0.)
 
     # 입고 관측 접수 → 입고 사건 발행 → 재고 바뀌면 바로 발행
     def _on_observation(self, msg):
@@ -231,7 +240,7 @@ class ReceiptIntakeDevNode(Node):
     # ROS 시각이 0(sim /clock 수신 전)이면 stamp 0 메시지를 내지 않고 건너뛴다(관측·등록 뒤 발행도 같음)
     def _publish_inventory(self):
         now = self.get_clock().now()
-        if now.nanoseconds == 0:
+        if now.nanoseconds <= 0:
             self.skipped_invalid_clock += 1
             self.get_logger().debug('ROS 시각 0(/clock 수신 전): 재고 발행 건너뜀', once=True)
             return
@@ -240,7 +249,8 @@ class ReceiptIntakeDevNode(Node):
 
         valid, reason = True, ''
         try:
-            fields = inventory_snapshot_fields(self.store, self.catalog)
+            fields = inventory_snapshot_fields(self.store, self.catalog, self.last_inventory_fields)
+            self.last_inventory_fields = fields
         except StoreError as error:
             self.get_logger().error(f'재고 읽기 실패: {error}')
             fields = {'revision': self.last_revision or 0, 'map_revision': 0,
@@ -249,6 +259,12 @@ class ReceiptIntakeDevNode(Node):
 
         if self.runtime.fault:
             valid, reason = False, 'D2_STORE_FAULT'
+
+        validity = valid, reason
+        if self.last_validity is not None and self.last_validity != validity:
+            self.session_id = uuid.uuid4().hex
+            self.last_stamp_ns = None
+        self.last_validity = validity
 
         stamp = now.to_msg()
         msg = InventorySnapshot()
@@ -296,7 +312,7 @@ class ReceiptIntakeDevNode(Node):
                     'reservation_id', 'wait_location_id'):
             setattr(out, key, item[key])
         out.pose = _pose(item['pose'], stamp)
-        out.approach_pose = _pose(item['pose'], stamp)
+        out.approach_pose = _pose(item['approach_pose'], stamp)
         out.stop_poses = [RobotStopPose(robot_role=role, pose=_pose(pose, stamp),
                                        position_tolerance_m=pose.get('position_tolerance_m', 0.),
                                        yaw_tolerance_rad=pose.get('yaw_tolerance_rad', 0.))

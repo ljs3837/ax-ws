@@ -1,9 +1,9 @@
-"""D2 live 연결 결합(ROS 없음): D1 주행 원장 polling·재시작 재대조·A4 정지 관측 전달·진단 노트.
+"""D2 live 연결 결합(ROS 없음): D1 원장 알림·재시작 재대조·A4 정지 관측 전달·진단 노트.
 
 live 연결 노드(S2)가 같은 스레드(SingleThreadedExecutor)에서 주기적으로 부른다. 이 모듈은 rclpy를
 import하지 않으며 D1 NavigationClient는 duck-typing(get_execution·reconcile·stopped_after_arrival)으로 쓴다.
 
-- 주행 결과: D1 원장 행(get_execution)의 상태가 바뀐 때만 D2 사건을 만든다. polling 사이에 ACTIVE를
+- 주행 결과: 알림과 주기 조회에서 D1 원장 행(get_execution)의 상태가 바뀐 때만 D2 사건을 만든다. ACTIVE를
   건너뛰고 종료 상태가 되어도 GoalResponse(수락) → StepResult 순서로 만든다(REJECTED는 수락 없이 FAILED).
   ARRIVED는 Nav2 도착일 뿐이며 정지 근거가 아니다(D2 게이트는 A4 정지 관측으로 따로 판정).
 - 재시작 재대조: 복원으로 UNCERTAIN이 된 주행 단계의 D1 행이 비종료면 reconcile()을 로봇마다 한 건씩
@@ -15,9 +15,11 @@ import하지 않으며 D1 NavigationClient는 duck-typing(get_execution·reconci
 - 기한·재시도 간격 기본값은 개발 가정값이며 운영 기준이 아니다.
 """
 from collections import Counter, deque
+import sqlite3
 
 from . import group_model as gm
 from .dev_fixtures import standard_plan_dicts
+from .execution_ids import CORRIDOR_APPROACH_SUFFIX, CORRIDOR_CROSSING_SUFFIX
 from .group_events import AssignRoles, GoalResponse, ObservationReceived, StartTask
 from .inventory import parse_catalog
 from .live_adapters import actuation_observation, actuation_rejection, d1_result_event
@@ -34,6 +36,7 @@ D1_RESULT_STATES = ('ARRIVED', 'CANCELED', 'ABORTED')
 D1_TERMINAL_STATES = D1_RESULT_STATES + ('REJECTED',)
 # 재시작 뒤 D1 reconcile 대상(보냈을 수 있고 결과가 원장에 없음)
 D1_RECONCILABLE_STATES = ('SENDING', 'ACTIVE', 'CANCEL_REQUESTED', 'UNKNOWN')
+LEDGER_FALLBACK_PERIOD_S = .5
 
 
 # D1 원장 행 → D2 사건 목록(순서 그대로 처리). accept_pending이면 D2 단계가 아직 수락 응답을 받지 않았다.
@@ -86,6 +89,19 @@ class LiveBridge:
         # 형식 거절된 A4 메시지 사유별 횟수, 노트 기록 실패 횟수
         self.actuation_rejected = Counter()
         self.note_failures = 0
+        self.changed_executions = set()
+        self.execution_listeners = {}
+        self.next_ledger_sweep = float('-inf')
+        for robot, client in self.clients.items():
+            register = getattr(client, 'register_execution_listener', None)
+            if register is not None:
+                self.execution_listeners[robot] = register(
+                    lambda execution_id, owner=robot: self.changed_executions.add((owner, execution_id)))
+
+    def close(self):
+        for unregister in self.execution_listeners.values():
+            unregister()
+        self.execution_listeners.clear()
 
     # 진단 노트: 원장 사건(Note) + runtime.notes + 로그. 원장 쓰기 실패는 횟수만 센다(판정에 쓰지 않는 기록)
     def note(self, task_id, code, **detail):
@@ -124,8 +140,16 @@ class LiveBridge:
 
     # 결과를 기다리는 주행 단계마다 D1 원장을 읽어 상태가 바뀐 때만 사건을 만든다
     def poll(self):
+        now = self.clock()
+        sweep = now >= self.next_ledger_sweep
+        if sweep:
+            self.next_ledger_sweep = now + LEDGER_FALLBACK_PERIOD_S
+        changed, self.changed_executions = self.changed_executions, set()
         for task_id, run, robot_id in list(self._navigation_runs(POLL_STATUSES)):
             if run.outcome != -1:
+                continue
+            if (not sweep and robot_id in self.execution_listeners and run.execution_id in self.seen_states
+                    and (robot_id, run.execution_id) not in changed):
                 continue
 
             row, problem = self._read(robot_id, run.execution_id)
@@ -154,7 +178,21 @@ class LiveBridge:
         for task_id, run, robot_id in list(self._navigation_runs(('UNCERTAIN',))):
             if run.outcome != -1:
                 continue
-            self.reconcile_queue.setdefault(robot_id, deque()).append((task_id, run.execution_id))
+            execution_id = run.execution_id
+            row, problem = self._read(robot_id, execution_id)
+            stage_found = False
+            for suffix in (CORRIDOR_APPROACH_SUFFIX, CORRIDOR_CROSSING_SUFFIX):
+                stage_id = execution_id + suffix
+                stage, _ = self._read(robot_id, stage_id)
+                if stage is None:
+                    continue
+                stage_found = True
+                self.note(task_id, 'D1_ROUTE_STAGE_RESTORED', execution_id=stage_id,
+                          planned_execution_id=execution_id, state=stage['state'])
+                if stage['state'] in D1_RECONCILABLE_STATES:
+                    self.reconcile_queue.setdefault(robot_id, deque()).append((task_id, stage_id))
+            if row is not None or problem is not None or not stage_found:
+                self.reconcile_queue.setdefault(robot_id, deque()).append((task_id, execution_id))
 
     # 재대조 한 단계 진행(주기 호출). 로봇마다 진행 중 요청은 하나(D1 pending_reconciliation)
     def step_reconciliation(self):
@@ -174,6 +212,7 @@ class LiveBridge:
     def _start_next(self, robot_id, queue, now):
         task_id, execution_id = queue[0]
         if self.reconcile_next_try.get(execution_id, 0.0) > now:
+            queue.rotate(-1)
             return
 
         row, problem = self._read(robot_id, execution_id)
@@ -197,7 +236,11 @@ class LiveBridge:
             return
 
         try:
-            future = self.clients[robot_id].reconcile(execution_id)
+            client = self.clients[robot_id]
+            if callable(getattr(client, 'last_reconcile', None)):
+                future = client.reconcile(execution_id, timeout_s=self.reconcile_timeout_s)
+            else:
+                future = client.reconcile(execution_id)
         except ValueError as error:
             queue.popleft()
             self.note(task_id, 'RECONCILE_REJECTED', execution_id=execution_id,
@@ -209,6 +252,7 @@ class LiveBridge:
                 self.note(task_id, 'RECONCILE_UNAVAILABLE', execution_id=execution_id,
                           error=str(error))
             self.reconcile_next_try[execution_id] = now + self.unavailable_retry_s
+            queue.rotate(-1)
             return
 
         queue.popleft()
@@ -218,17 +262,25 @@ class LiveBridge:
             'deadline': now + self.reconcile_timeout_s, 'timed_out': False,
         }
 
-    # 진행 중 reconcile 확인: 끝났으면 원장을 다시 읽어 판정, 기한을 넘겼으면 노트(요청은 D1에 남는다)
+    # 진행 중 재대조 확인. 기한이 지나면 해당 D1 조회만 끝내고 실행은 원장에 유지한다.
     def _check_pending(self, robot_id, pending, now):
         task_id, execution_id = pending['task_id'], pending['execution_id']
 
         if not pending['future'].done():
-            if now > pending['deadline'] and not pending['timed_out']:
+            if now >= pending['deadline'] and not pending['timed_out']:
                 pending['timed_out'] = True
                 self.reconcile_timed_out.add(execution_id)
                 self.note(task_id, 'RECONCILE_TIMEOUT', execution_id=execution_id,
                           robot_id=robot_id, timeout_s=self.reconcile_timeout_s)
-            return
+                abandon = getattr(self.clients[robot_id], 'abandon_reconciliation', None)
+                if callable(abandon):
+                    try:
+                        abandon(execution_id)
+                    except (RuntimeError, ValueError, sqlite3.Error) as error:
+                        self.note(task_id, 'RECONCILE_ABANDON_FAILED', execution_id=execution_id,
+                                  error=str(error))
+            if not pending['future'].done():
+                return
 
         del self.reconcile_pending[robot_id]
         row, problem = self._read(robot_id, execution_id)
@@ -240,8 +292,17 @@ class LiveBridge:
             self.reconcile_timed_out.discard(execution_id)
             return
 
+        outcome = None
+        last_reconcile = getattr(self.clients[robot_id], 'last_reconcile', None)
+        if callable(last_reconcile):
+            try:
+                recorded = last_reconcile(execution_id)
+                if recorded:
+                    outcome = recorded['outcome']
+            except (RuntimeError, ValueError, sqlite3.Error, StoreError):
+                pass
         self.note(task_id, 'RECONCILE_INCONCLUSIVE', execution_id=execution_id, state=state,
-                  attempt=self.reconcile_attempts[execution_id])
+                  d1_outcome=outcome, attempt=self.reconcile_attempts[execution_id])
         if self.reconcile_attempts[execution_id] < self.reconcile_max_attempts:
             self.reconcile_next_try[execution_id] = now + self.reconcile_retry_s
             self.reconcile_queue.setdefault(robot_id, deque()).append((task_id, execution_id))

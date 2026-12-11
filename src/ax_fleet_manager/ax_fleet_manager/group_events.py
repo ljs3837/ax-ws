@@ -31,6 +31,7 @@ class DispatchReserved:
 
     execution_id: str
     goal_uuid: str
+    corridor_wait_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -110,8 +111,23 @@ class HoldReleaseRequested:
 
 
 @dataclass(frozen=True)
+class OwnerHoldsObserved:
+    """An accepted D4 snapshot updates the known hold IDs together."""
+
+    active: tuple
+    released: tuple
+
+
+@dataclass(frozen=True)
 class CancelRequested:
     """작업 취소 요청. 진행 중 단계에 취소 의도를 낸다."""
+
+
+@dataclass(frozen=True)
+class StopAfterFailure:
+    """Cancel remaining commands after a confirmed failure, then fail after both robots stop."""
+
+    failure_event_id: str
 
 
 @dataclass(frozen=True)
@@ -154,6 +170,7 @@ class CommandIntent:
     args: dict
     args_digest: str
     goal_uuid: str = ''
+    robot_role: str = ''
 
 
 @dataclass(frozen=True)

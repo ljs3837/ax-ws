@@ -14,9 +14,9 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from ax_fleet_manager.live_adapters import live_evidence_kinds
 
 MIXED = 'DEVELOPMENT_MIXED'
-LIVE_KINDS = ['ACTUATION', 'NAVIGATION']
 
 
 # 인자 값을 읽어 두 노드를 만든다(robot_ids는 쉼표 문자열 → 목록)
@@ -25,21 +25,26 @@ def launch_nodes(context):
         'store_path', 'd1_store_dir', 'live_file', 'robot_ids', 'map_revision', 'use_sim_time',
         'output_topic', 'sqlite_wal', 'waiting_regions_file', 'a3_goal_inputs_file',
         'corridor_regions_file', 'corridor_policy_file', 'intake_file', 'intake_assignments_file',
-        'arm_retraction_profiles_file', 'sim_placement_file', 'intake_trajectories_file',
-        'require_intake_surface', 'require_intake_post_contact', 'transporter_first_at_destination')}
+        'arm_retraction_profiles_file', 'sim_placement_file', 'placement_map_info', 'intake_trajectories_file',
+        'require_intake_surface', 'require_intake_post_contact', 'transporter_first_at_destination',
+        'stats_file', 'intake_candidate_drafts_dir', 'intake_surface_robot_ids',
+        'd4_hold_topic', 'd4_hold_source', 'd4_fleet_topic', 'd4_fleet_source',
+        'd1_localization_source_id', 'assisted_agent_root', 'assisted_d4_source', 'enable_development_spare')}
     sim = value['use_sim_time'].lower() == 'true'
     robots = [robot.strip() for robot in value['robot_ids'].split(',') if robot.strip()]
-    live_kinds = LIVE_KINDS + (['LOCAL_TASK', 'HOLD', 'LOAD'] if value['a3_goal_inputs_file'] else [])
-    if value['arm_retraction_profiles_file']:
-        live_kinds += ['ARM_RETRACTED']
-    if value['sim_placement_file']:
-        live_kinds += ['PLACEMENT']
+    live_kinds = live_evidence_kinds(local_tasks=bool(value['a3_goal_inputs_file']),
+                                     arm_retraction=bool(value['arm_retraction_profiles_file']),
+                                     placement=bool(value['sim_placement_file']))
 
     live = Node(package='ax_fleet_manager', executable='d2_dev_live', name='d2_dev_live',
                 output='screen',
                 parameters=[{'mode': MIXED, 'live_kinds': live_kinds, 'robot_ids': robots,
                              'store_path': value['store_path'],
+                             'stats_file': value['stats_file'],
                              'd1_store_dir': value['d1_store_dir'],
+                             'd1_localization_source_id': value['d1_localization_source_id'],
+                             'assisted_agent_root': value['assisted_agent_root'],
+                             'assisted_d4_source': value['assisted_d4_source'],
                              'live_file': value['live_file'],
                              'sqlite_wal': value['sqlite_wal'].lower() == 'true',
                              'waiting_regions_file': value['waiting_regions_file'],
@@ -49,9 +54,17 @@ def launch_nodes(context):
                              'a3_goal_inputs_file': value['a3_goal_inputs_file'],
                              'arm_retraction_profiles_file': value['arm_retraction_profiles_file'],
                              'sim_placement_file': value['sim_placement_file'],
+                             'placement_map_info': value['placement_map_info'],
                              'intake_file': value['intake_file'],
                              'intake_assignments_file': value['intake_assignments_file'],
                              'intake_trajectories_file': value['intake_trajectories_file'],
+                             'intake_candidate_drafts_dir': value['intake_candidate_drafts_dir'],
+                             'intake_surface_robot_ids': value['intake_surface_robot_ids'],
+                             'd4_hold_topic': value['d4_hold_topic'],
+                             'd4_hold_source': value['d4_hold_source'],
+                             'd4_fleet_topic': value['d4_fleet_topic'],
+                             'd4_fleet_source': value['d4_fleet_source'],
+                             'enable_development_spare': value['enable_development_spare'] == 'true',
                              'require_intake_surface': value['require_intake_surface'] == 'true',
                              'require_intake_post_contact': value['require_intake_post_contact'] == 'true',
                              'transporter_first_at_destination': value['transporter_first_at_destination'] == 'true',
@@ -74,6 +87,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('store_path'),
         DeclareLaunchArgument('d1_store_dir'),
+        DeclareLaunchArgument('stats_file', default_value=''),
         DeclareLaunchArgument('sqlite_wal', default_value='true', choices=['false', 'true']),
         DeclareLaunchArgument('waiting_regions_file', default_value=''),
         DeclareLaunchArgument('corridor_regions_file', default_value=''),
@@ -81,9 +95,20 @@ def generate_launch_description():
         DeclareLaunchArgument('a3_goal_inputs_file', default_value=''),
         DeclareLaunchArgument('arm_retraction_profiles_file', default_value=''),
         DeclareLaunchArgument('sim_placement_file', default_value=''),
+        DeclareLaunchArgument('placement_map_info', default_value=''),
         DeclareLaunchArgument('intake_file', default_value=''),
         DeclareLaunchArgument('intake_assignments_file', default_value=''),
         DeclareLaunchArgument('intake_trajectories_file', default_value=''),
+        DeclareLaunchArgument('intake_candidate_drafts_dir', default_value=''),
+        DeclareLaunchArgument('intake_surface_robot_ids', default_value=''),
+        DeclareLaunchArgument('d4_hold_topic', default_value=''),
+        DeclareLaunchArgument('d4_hold_source', default_value=''),
+        DeclareLaunchArgument('d4_fleet_topic', default_value=''),
+        DeclareLaunchArgument('d4_fleet_source', default_value=''),
+        DeclareLaunchArgument('enable_development_spare', default_value='false', choices=['false', 'true']),
+        DeclareLaunchArgument('d1_localization_source_id', default_value=''),
+        DeclareLaunchArgument('assisted_agent_root', default_value=''),
+        DeclareLaunchArgument('assisted_d4_source', default_value=''),
         DeclareLaunchArgument('require_intake_surface', default_value='false', choices=['false', 'true']),
         DeclareLaunchArgument('require_intake_post_contact', default_value='false', choices=['false', 'true']),
         DeclareLaunchArgument('transporter_first_at_destination', default_value='false', choices=['false', 'true']),

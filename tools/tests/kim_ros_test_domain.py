@@ -1,4 +1,4 @@
-"""김성민 담당 ROS 시험을 전용 범위에서 예약하고 실제 통신 충돌을 검사합니다."""
+"""A3·B3·C3·D3 ROS 시험을 전용 범위에서 예약하고 실제 통신 충돌을 검사합니다."""
 import os
 import subprocess
 import sys

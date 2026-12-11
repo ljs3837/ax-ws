@@ -1,5 +1,6 @@
 """Extract box collision geometry from the warehouse SDF into an arm planning scene."""
 
+from copy import deepcopy
 import hashlib
 import io
 import math
@@ -58,7 +59,45 @@ def verified_warehouse(world_file, map_info_file):
     return raw, info, digest
 
 
-def warehouse_boxes(world_file, map_info_file, dynamic_models, contact_model=''):
+def validated_stock_clone(simulation_manifest, original_digest):
+    """Bind the second stock sample to the exact staged world recorded by A1."""
+    fixture = simulation_manifest['receipt_fixture']
+    if 'sample_fit_medium_02' not in fixture['objects']:
+        return False
+    staged = Path(simulation_manifest['world'])
+    if (fixture['source_world_sha256'] != original_digest
+            or hashlib.sha256(staged.read_bytes()).hexdigest() != fixture['staged_world_sha256']):
+        raise ValueError('Second stock sample must come from the recorded staged warehouse')
+    return True
+
+
+def dynamic_box_dimensions(world_file, map_info_file, entity, simulation_manifest=None):
+    """Read a centered dynamic box from the map-registered Gazebo world."""
+    raw, _, digest = verified_warehouse(world_file, map_info_file)
+    if (entity == 'sample_fit_medium_02' and simulation_manifest is not None
+            and validated_stock_clone(simulation_manifest, digest)):
+        entity = 'sample_fit_medium_01'
+    world = ET.parse(io.BytesIO(raw)).getroot().find('world')
+    matches = [item for item in world.findall('model') if item.get('name') == entity] if world is not None else []
+    if len(matches) != 1 or matches[0].findtext('static', 'false').strip().lower() != 'false':
+        raise ValueError(f'Expected one dynamic box model: {entity}')
+    model = matches[0]
+    links = model.findall('link')
+    collisions = model.findall('./link/collision')
+    if (len(links) != 1 or len(collisions) != 1 or links[0].find('pose') is not None
+            or collisions[0].find('pose') is not None
+            or any(model.findall(tag) for tag in ('frame', 'model', 'include', 'joint'))):
+        raise ValueError(f'Expected centered single-box model: {entity}')
+    geometry = collisions[0].find('geometry')
+    if geometry is None or [part.tag for part in geometry] != ['box']:
+        raise ValueError(f'Unsupported box geometry: {entity}')
+    dimensions = _numbers(geometry.findtext('box/size', ''), 3)
+    if np.any(dimensions <= 0):
+        raise ValueError(f'Nonpositive box dimensions: {entity}')
+    return dimensions
+
+
+def warehouse_boxes(world_file, map_info_file, dynamic_models, contact_model='', simulation_manifest=None):
     """Return map-frame boxes, except the explicitly named workpiece handled by the tool."""
     raw, info, digest = verified_warehouse(world_file, map_info_file)
     world = ET.parse(io.BytesIO(raw)).getroot().find('world')
@@ -70,7 +109,15 @@ def warehouse_boxes(world_file, map_info_file, dynamic_models, contact_model='')
     dynamic_names = set()
     excluded = False
     seen_models = set()
-    for model in world.findall('model'):
+    models = world.findall('model')
+    if simulation_manifest is not None and validated_stock_clone(simulation_manifest, digest):
+        sample = next((model for model in models if model.get('name') == 'sample_fit_medium_01'), None)
+        if sample is None:
+            raise ValueError('Missing verified source for the second stock sample')
+        clone = deepcopy(sample)
+        clone.set('name', 'sample_fit_medium_02')
+        models.append(clone)
+    for model in models:
         name = model.get('name')
         if not name or name in seen_models or any(model.findall(tag) for tag in ('model', 'include', 'frame', 'joint')):
             raise ValueError('Expected unique flat warehouse models')

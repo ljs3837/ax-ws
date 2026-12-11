@@ -6,7 +6,8 @@
 - 파생(조건부): straight_distance_m(카탈로그 역할별 정지 자세, 출발지 NULL·revision 불일치면 결측),
   prev_nav_duration_s(같은 작업·같은 로봇의 앞선 주행 소요. sim 시각은 세션마다 다시 시작하므로
   다른 작업과 비교하지 않는다)
-- 현재 항상 NULL: path_length_m, turn_count, corridor_wait_s, obstacle_density.
+- D3 경유 종료 후: corridor_wait_s(통로 입구 대기 상태부터 허가를 받은 시점까지 sim 시간).
+- 현재 항상 NULL: path_length_m, turn_count, obstacle_density.
   학습 세트에서 전부 결측인 열은 빼고 dropped_all_null로 기록한다(값이 생기면 재학습 때 들어간다)
 """
 import hashlib
@@ -21,7 +22,7 @@ NUMERIC = (
     'prev_nav_duration_s', 'path_length_m', 'turn_count', 'corridor_wait_s', 'obstacle_density',
 )
 # 현재 원장에서 항상 NULL인 열(보고용)
-CURRENTLY_NULL = ('path_length_m', 'turn_count', 'corridor_wait_s', 'obstacle_density')
+CURRENTLY_NULL = ('path_length_m', 'turn_count', 'obstacle_density')
 # 모델 사용 전제(없으면 기준선으로 복귀)
 MODEL_REQUIRED = ('role', 'to_location_id', 'carrying_object')
 

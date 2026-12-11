@@ -1,5 +1,14 @@
 # ax_localization (B2)
 
+## B2 위치 이상 점수
+
+`tools/train_b2_diagnostic_forest.py`는 지도 ID별 정상 감독 기록에서 위치·회전 표준편차와 AMCL 관측 나이를 학습하고, 사용한 세션을 모델에 기록한다.
+`tools/evaluate_b2_diagnostic_forest.py`는 `log`, `session`, `start_s`, `end_s`, `label`(`normal` 또는 `anomaly`)을 담은 JSON 배열을 입력으로 받는다.
+학습과 다른 세션에서 임계값별 탐지율·오탐률, 최초 탐지 시간, 점수를 낼 수 있었던 표본 수와 처리시간 p95를 기록한다.
+이 점수는 `LocalizationHealth`의 진단 필드로만 발행된다.
+`--robot-id robot_1`로 특정 로봇의 기록만 학습할 수 있다. 이 모델은 지도 ID와 로봇 ID가 모두 맞을 때 사용한다.
+여러 로봇을 띄울 때 `anomaly_models_json`에 로봇별 모델 경로를 지정한다. 팀 런치 인자는 `b2_anomaly_models_json`이다.
+
 > 현재 실행 월드는 직접 만든 두 창고 맵 하나다. 아래 AWS 지도·출발 자세·경로는
 > 과거 기록·회귀 테스트 자료이며 현재 창고에 적용할 수 없다. AWS 전용 실행기는
 > 중단 사유를 안내한다. 새 창고 지도·경로는 별도 작성·검증 대상이며 기존 테스트는 유지한다.

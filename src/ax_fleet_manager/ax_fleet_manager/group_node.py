@@ -12,6 +12,7 @@
   작으면(use_sim_time에서 sim 시간 리셋 등) 새로 발급한다(revision은 그대로, 시스템 시계 역행은 대상 아님).
 """
 import os
+import sqlite3
 import sys
 import uuid
 
@@ -26,8 +27,8 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 
 from . import group_model as gm
 from .node_config import (
-    DEFAULT_OUTPUT_TOPIC, ConfigError, load_fixture, load_store_states, node_mode,
-    shutdown_in_progress, validate_output_topic,
+    DEFAULT_OUTPUT_TOPIC, ConfigError, load_fixture, node_mode, open_snapshot_store,
+    read_snapshot_states, shutdown_in_progress, validate_output_topic,
 )
 from .snapshot import source_prefix, task_list_fields
 from .task_store import StoreError
@@ -83,7 +84,8 @@ class GroupTaskDevPublisher(Node):
         self.skipped_invalid_clock = 0
         self.valid = True
         self.reason = ''
-        self.store_signature = None
+        self.store_identity = self.store_data_version = self.store_reader = None
+        self.store_error = None
         self.store_states = []
         self._reload_store()
 
@@ -104,33 +106,45 @@ class GroupTaskDevPublisher(Node):
             f'D2 개발 상태 출력 시작: topic={self.publisher.topic_name} source={self.source_id} '
             f'session={self.session_id} (운영 Topic 발행·실제 구동 호출 없음)')
 
-    # 원장 파일 변화(크기·수정 시각) 확인 후 다시 읽는다. 실패하면 목록을 무효로 낸다
+    def _close_reader(self):
+        if self.store_reader is not None:
+            self.store_reader.close()
+            self.store_reader = None
+        self.store_identity = self.store_data_version = None
+
+    # 같은 읽기 연결에서 SQLite의 외부 커밋 번호를 살핀다.
     def _reload_store(self):
         if not self.store_path:
             return False
 
         try:
             stat = os.stat(self.store_path)
-            signature = (stat.st_size, stat.st_mtime_ns)
-            wal = self.store_path + '-wal'
-            if os.path.exists(wal):
-                wal_stat = os.stat(wal)
-                signature += (wal_stat.st_size, wal_stat.st_mtime_ns)
-        except OSError:
-            signature = None
-
-        if signature == self.store_signature and signature is not None:
-            return False
-
-        self.store_signature = signature
-        try:
-            self.store_states = load_store_states(self.store_path)
+            identity = stat.st_dev, stat.st_ino
+            if self.store_reader is None or self.store_identity != identity:
+                self._close_reader()
+                self.store_reader = open_snapshot_store(self.store_path)
+                self.store_identity = identity
+            version = self.store_reader.db.execute('PRAGMA data_version').fetchone()[0]
+            if self.valid and version == self.store_data_version:
+                return False
+            self.store_states = read_snapshot_states(self.store_reader)
+            self.store_data_version = version
+            self.store_error = None
             self.valid, self.reason = True, ''
-        except (StoreError, OSError, ValueError) as error:
+        except (StoreError, OSError, sqlite3.Error, TypeError, ValueError) as error:
+            changed = self.valid
             self.valid, self.reason = False, 'D2_STORE_UNREADABLE'
-            self.get_logger().error(f'원장 읽기 실패: {error}')
+            self._close_reader()
+            if str(error) != self.store_error:
+                self.store_error = str(error)
+                self.get_logger().error(f'원장 읽기 실패: {error}')
+            return changed
 
         return True
+
+    def destroy_node(self):
+        self._close_reader()
+        return super().destroy_node()
 
     # 원장 변화가 있으면 바로 발행한다
     def _poll_store(self):

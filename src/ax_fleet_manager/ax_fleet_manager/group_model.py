@@ -529,6 +529,7 @@ class StepRun:
     accepted_sim_s: float = -1.0
     finished_sim_s: float = -1.0
     result_provenance: str = ''
+    corridor_wait_s: float | None = None
 
 
 @dataclass
@@ -562,6 +563,7 @@ class GroupState:
     live_kinds: tuple = ()
     # 판정에 실제로 쓴 근거의 (종류, 출처) 요약(정렬 tuple, 누적). 완료 사건 기록에 남긴다
     evidence_used: tuple = ()
+    start_after_tasks: tuple = ()
 
     # 깊은 복사본(입력 상태를 바꾸지 않는다)
     def copy(self):

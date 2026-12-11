@@ -5,8 +5,7 @@ A3·B3·C3·C4, D2·D3·D4, 관제, E1·E2를 묶는다. B2가 정해진 지도�
 Nav2와 작업 노드를 시작한다. 한 번의 실행에서 팀 구성에 같은 지도 revision과 D2 작업 토픽을 전달한다.
 
 ROS 2 Jazzy 작업공간을 빌드하고 환경을 불러온 뒤 실행한다. D4 작업 상태 원장에는
-`ax_d4`가 선언한 Python 의존성 `rfc8785`가 필요하다. C1은 로컬 `.venv-vision`이 있으면
-해당 Python을 사용하며 `c1_python`으로 경로를 바꿀 수 있다.
+`ax_d4`가 선언한 Python 의존성 `rfc8785`가 필요하다. C1은 CPU 구성에서 `.venv-vision`, CUDA 구성에서 `.venv-vision-cuda`를 쓰며 `c1_python`으로 경로를 바꿀 수 있다.
 
 ```bash
 ros2 launch tools/team_simulation.launch.py
@@ -31,18 +30,77 @@ B2가 준비되면 Nav2를 로봇별로 활성화하며 `navigation_startup.json
 별도 지도를 쓸 때는 `map_yaml`, `map_revision`, `initial_poses`를 함께 지정한다.
 `initial_poses`는 `robot_1=x,y,yaw;robot_2=x,y,yaw` 형식이다. `robot_ids`에 들어 있는 모든 로봇을 채운다.
 Gazebo 기본 창고 지도는 rev3이며, 관제는 로컬 포트 18780에서 제공한다.
-`state_dir`를 지정하면 D2·D3·D4·D1 데이터가 한 경로에 저장된다. 새 시연은 새 경로에서 시작한다.
+`state_dir`를 지정하면 D2·D3·D4·D1 데이터와 A2의 로봇별 공구 명령 원장이 한 경로에 저장된다. 새 시연은 새 경로에서 시작한다.
 
 | 구성 | 런치 인자 |
 |---|---|
-| C1 검출·C2 자세 추정 | C1은 로컬 W4 갈색 상자 가중치가 있으면 자동으로 사용한다. `c1_weights:=off`로 끄거나 별도 경로를 지정한다. `c2_params_file`은 `c1_robot_id`의 같은 카메라를 사용해야 한다. |
+| C1 검출·C2 자세 추정 | C1은 로컬 W4 갈색 상자 가중치가 있으면 자동으로 사용한다. `c1_weights:=off`로 끄거나 별도 경로를 지정한다. `c1_device`, `c1_confidence`, `c1_imgsz`, `c1_max_rate_hz`, `c1_cpu_threads`로 개발 조건을 지정한다. `c1_robot_ids:=robot_1,robot_3`은 두 카메라에 각각 C1·C2를 연결한다. 첫 로봇은 카메라 입고 관측에 사용한다. `c2_params_file`에는 활성화한 C2 노드별 설정을 둔다. |
 | D1·D3 주행 | 기본 rev3는 B3 영역과 D3 허가 정책을 자동 생성합니다. 사용자 지도에는 `regions_file`과 `grant_policy_file`을 함께 지정합니다. 4대 주행을 켤 때는 `enable_sim_drive:=true`와 로봇별 안전 프로필을 사용합니다. |
 | A3·C4 실제 Gazebo 조작 | `enable_sim_arm:=true`, `live_file`, `arm_retraction_profiles_file`, `a3_goal_inputs_file`, `c4_verified_trajectories_file`, `sim_cargo_geometry_file`, `sim_placement_file`. |
 | D2 입고·재고 | `intake_file`에 live 카탈로그와 같은 등록 지점 revision을 지정한다. 접수와 live 실행기는 같은 원장과 실행기를 사용하며 접수 작업은 QUEUED로 등록된다. |
-| E1 중앙 계획·E2 후보 의견 | `e1_team_id`, `e1_model_id`, `e1_predicates_json`. D4가 기록 전용 개발 토픽으로 관측과 결정을 전달한다. |
+| E1 중앙 계획·E2 후보 의견 | `e1_team_id`, `e1_model_id`, `e1_predicates_json`, `e1_inference_argv_json`, `e1_inference_timeout_s`. D4가 기록 전용 개발 토픽으로 관측과 결정을 전달한다. |
 | K0·E4 기록 | `k0_seconds`로 독립 관측을 수집한다. `python3 tools/report_team_advisory.py <state_dir>`로 D4 기록을 요약한다. |
 
 ## 준비된 신규 입고 작업의 자동 배정
+
+### 입고 준비와 운반 세션
+
+WSL의 ROS 2 작업 환경에서 아래 명령을 사용한다. 실행 중인 세션을 종료한 뒤 같은 상태 폴더로 다음 세션을 시작한다.
+
+```bash
+python3 tools/run_gazebo_team_session.py --workflow intake-preview
+python3 tools/run_gazebo_team_session.py --workflow intake-prepare --state-dir /tmp/ax-intake
+python3 tools/describe_intake_handoff.py /tmp/ax-intake/d2.sqlite --list
+```
+
+`intake-preview`는 갈색 상자 초기 배치와 입고 관측을 볼 때 사용한다. `intake-prepare`는 운반 구성과 같은 원장 형식으로
+입고를 접수하고 작업을 QUEUED로 저장한다. 두 모드에서 주행·팔 실행은 꺼져 있다.
+`intake-transport`는 같은 원장의 미배정 입고 작업을 이어받는다. 이미 로봇에 배정되거나 명령이 전송된 작업에는
+기존 재시작 보호를 적용한다.
+
+```bash
+python3 tools/run_gazebo_team_session.py --workflow intake-transport --state-dir /tmp/ax-intake \
+  arm_retraction_profiles_file:=/path/to/arm_retraction.json \
+  sim_placement_file:=/path/to/placement.json \
+  safety_robot_params_files:=robot_1=/path/to/robot1.yaml,robot_2=/path/to/robot2.yaml,robot_3=/path/to/robot3.yaml,robot_4=/path/to/robot4.yaml
+```
+
+위 경로는 실행 환경에 맞는 설정으로 채운다. 운반에는 C1 가중치, AX_1 카메라의 C2 설정과 C3 관측 경로도
+필요하다. 기본 운반 구성은 활성화한 조작 로봇의 카메라를 연결하고 접촉 후 이탈 궤적을 사용한다.
+Gazebo의 팔 초기 관절값은 제공한 후퇴 프로필에서 가져온다. A4의 주행 허용 자세와 같은 값을 쓰며, 발행되는
+실제 관절 상태와 구동 허가는 각 소비자가 확인한다. [Gazebo ros2_control 초기값 설정](https://control.ros.org/jazzy/doc/gz_ros2_control/doc/index.html)
+이 구성은 `/tmp/ax-intake/intake_bundle`에 빈 실행 입력을 생성하고, 아래 준비 도구로 작업의 검증 묶음을
+등록할 때까지 배정을 대기시킨다.
+기본 창고의 상자 형상은 월드에서 읽어 적재 관측 설정에 넣는다. 별도 입고 프로필로 실행할 때는
+`sim_cargo_geometry_file`을 해당 월드의 적재 물체 목록과 함께 지정한다.
+
+`receipt_sample_count:=2`를 준비와 운반 양쪽에 같은 값으로 주면 갈색 상자 두 개를 `station_src`와
+`station_src_b`의 등록 위치에 배치한다. 두 상자는 각각 `station_dst`와 `station_dst_b`를 사용한다.
+상태 폴더의 `intake-session.json`에는 입고 위치, 모델 및 목적지 규칙이 기록된다.
+
+관제 작업 목록에는 실행 입력·로봇·출발 집기 관측 등 최근 대기 사유가 표시된다. 실행별 `run-*/d2-live.json`을
+원장 조회 명령의 `--diagnostics` 인자로 주면 단계와 대기 사유를 터미널에서도 볼 수 있다.
+
+| 확인할 실행 기록 | 내용 |
+|---|---|
+| `run-*/configuration.json` | 지도, 감지 모델, 실행 입력, 안전 설정의 실제 경로와 시작 시 해시 |
+| `run-*/simulation.json` | 적용한 월드, 상자 초기 위치, 팔 관절 초기값, 센서·물리 설정 |
+| `run-*/navigation_startup.json` | 로봇별 Nav2 활성화 결과 |
+| `run-*/d2-live.json` | 입고 배정·집기 대기 이유, D1 입력 간격, 재대조 상태 |
+| `qualification-result.json`과 K0 관측 | 격리 세션의 작업 종료 상태와 실제 C4 응답 근거 |
+
+외부 D4 노드가 개발용 `HoldStatusList`를 발행하는 세션은 `d4_hold_topic`과 `d4_hold_source`에 해당 개발 토픽과
+`StateMeta.source_id`를 함께 지정할 수 있다. 연결한 경우 D2는 작업·물체·로봇 범위에 걸리는 보류와 신선한 목록의
+부재를 새 단계의 차단 사유로 처리한다. 목록에서 보류가 빠진 경우 기존 원장 보류가 유지되며, 명시적으로 해제된
+ID만 보류에서 내려간다. 안전·인계 잠금은 각자의 완료 근거로 처리한다.
+
+`d4_fleet_topic`과 `d4_fleet_source`를 실제 D4 개발 `FleetSnapshot`에 연결하면 배정 전에 작업·지도·등록 지점
+revision과 로봇 역할·기능·가용 상태를 대조한다. 이 조회는 새 입고의 최초 배정에 사용한다. 예비 로봇으로의 재배정은
+기존 세대의 권한 철회와 새 배정에 대한 D4 판정에 따른다. 팀 런치의 ADVISORY 노드는 유휴 로봇의 배정 권한을 발급하지 않는다.
+명령 전 교체가 원장에 기록된 뒤에는 `describe_intake_handoff.py`에서 새 배정 세대와 실행 ID를
+출력한다. 해당 작업의 새 검증 묶음이 설치되고 D4가 새 배정 ID와 세대를 발행하면 D2가 실행 입력을 다시 연결한다.
+
+### 작업별 배정·궤적 준비
 
 Gazebo 주행·팔과 `intake_file`을 함께 켜고 `intake_assignments_file`에 작업별 배정 입력을 지정한다.
 아래 명령은 접수된 작업의 배정 입력과 실행 ID를 D2 원장에서 읽어 출력한다.
@@ -51,11 +109,23 @@ Gazebo 주행·팔과 `intake_file`을 함께 켜고 `intake_assignments_file`�
 python3 tools/describe_intake_handoff.py <state_dir>/d2.sqlite <task_id> robot_1 robot_2
 ```
 
+같은 실행의 `intake.json`을 `--intake-file`로 주면 등록 지점과 역할별 정차 자세도 함께 출력한다.
+하위 실행마다 map과 적재함 중 어느 좌표계를 사용할지 출력한다.
+
+캡처 때 `--task`에 작업 설명 JSON을 주고 `--step load_pick_and_stow --operation PICK`을 붙이면 대상 ID, 로봇,
+좌표계가 함께 채워진다. 캡처를 `load_pick_and_stow-pick.json`, `load_pick_and_stow-place.json`,
+`unload_place-pick.json`, `unload_place-place.json`로 저장하면 조립 도구에 그 폴더를 넘길 수 있다.
+`assemble_gazebo_intake_draft.py`에 `--session`과 `--recovery-context`를 주면 해당 세션의 D4에 이미 발급된
+예산을 조회해 초안에 결합한다.
+캡처에 `--intake-file`로 만든 작업 설명과 `--output-dir`을 사용하면 등록 정차 위치에 도달한 뒤 입력을
+파일로 저장한다. 둘째 상자를 배치한 세션에서는 `--simulation-manifest`에 그 실행의 `simulation.json`을 제공한다.
+
 출력의 `assignment_record` 안에 있는 작업별 항목을 배정 파일에 합친다. `handoff_steps`의 A3 실행 ID에
 맞춰 두 목표 자세와 예산을 준비하고, PICK·PLACE 실행 ID를 C4 검증 궤적 파일에 추가한다.
 각 JSON을 갱신할 때는 같은 폴더에서 임시 파일을 만든 뒤 교체한다. C4는 이전 궤적을 보존하는 추가만
 받는다. D2는 작업·지도 revision, 대상 물체, 운송 로봇 프레임, 예산, 목적지 배치 범위, 로봇 준비 및
-중복 배정을 확인한 뒤 배정을 원장에 기록하고 기존 실행 흐름으로 시작한다.
+중복 배정을 확인한 뒤 배정을 원장에 기록하고 기존 실행 흐름으로 시작한다. A3 목표와 C4 목표는 같은 좌표계와 자세를 가져야 한다.
+D2 live 진단의 `intake_waiting`에서 작업 ID별 대기 사유를 볼 수 있다.
 
 관측만으로 후보 자세와 충돌 검증 궤적을 만드는 작업은 남아 있다. 운영 ASSISTED는 개발 기록 경로와
 별개인 인증·권한·실행 판정 계약을 사용한다.
@@ -71,8 +141,9 @@ AX_1 카메라의 C2 설정과 `gazebo_surface_evidence_dir`을 함께 지정하
 - `checked_paths`는 외부에서 검증한 접근·목표·이탈 자세(`approach`, `target`, `retreat`, 각각 `position`과 `orientation`)를 `reachable`, `collision_free`, `evidence_ref`와 함께 제공한다.
 
 C3는 일치하는 근거를 최대 1초 기다린 뒤 관측과 확인된 경로에 맞는 후보만 게시한다.
-입고 자동 배정과 함께 켜면 D2는 신선한 C3 후보가 준비된 출발 집기 자세와 일치하는 작업만 배정한다.
-팔 실행에는 기존 A3 예산과 C4 검증 궤적이 계속 필요하다.
+D2는 준비된 작업을 배정하고 두 로봇을 출발 지점으로 보낸다. 집기 명령 전에는 두 로봇의 실제 정차와
+준비된 집기 자세에 맞는 신선한 C3 관측을 확인한다. Gazebo 상자 자동 대조가 켜진 세션에서는 현재 C2 관측의
+ID·시각·생산자 세션과 일치하는 C3 기하 초안도 이 관측 조건에 사용할 수 있다. 이때도 A3 예산과 C4 검증 궤적이 필요하다.
 
 ### Gazebo 상자 자동 대조
 
@@ -131,6 +202,13 @@ map-frame PICK은 현재 물체의 C3 후보를 읽는다. 설치 후 생성한 
 
 `tools/assemble_gazebo_intake_draft.py`는 작업 설명 JSON, 하위 C4 실행별 계획 요청 JSON, 이미 발급된 예산을
 한 작업 분량의 배정·A3 목표·C4 초안으로 묶는다. C4 초안의 `approved`는 `false`로 유지된다.
+`--capture-scenes`를 주면 계획 요청 대신 네 장면의 캡처 설정을 읽고, 장면 수집과 초안 조립을 한 번에 실행한다.
+설정 JSON의 키는 `load_pick_and_stow-pick`, `load_pick_and_stow-place`, `unload_place-pick`,
+`unload_place-place`다. 각 항목에는 준비된 장면의 `profile`과 `session` 경로를 넣는다.
+두 번째 상자가 들어 있는 장면은 `simulation_manifest`도 지정한다. 각 경로는 설정 JSON의 폴더를 기준으로 읽는다.
+장면 프로필에 `automatic_box_path`를 설정하면 등록 SDF에서 대상 상자의 외곽 크기를 읽고, 집기 시점에 관측한
+상자 자세로 접근·접촉·이탈 자세를 만든다. `approach_m`과 `retreat_m`를 지정한다. 놓기에는 선택한 장면
+좌표계의 `place_center_xyz_m`과 `place_yaw_rad`도 넣는다. 이 모드에서도 기존 관절·충돌 검사와 격리 실행 근거를 사용한다.
 이탈 실행을 포함한 검증 카탈로그가 준비되면 통합 런치에 `execute_post_contact:=true`를 추가한다.
 이 모드는 카탈로그의 접촉 종료 자세와 이탈 시작 자세가 일치하고 현재 조작·운송 로봇 TF가 카탈로그의
 map 자세에 맞을 때만 보호 실행을 요청한다. 접촉 성공 확인 뒤 이탈하고, 이탈이 중단되면 해당 집기·놓기를 재시도하지 않는다.
@@ -140,9 +218,50 @@ map 자세에 맞을 때만 보호 실행을 요청한다. 접촉 성공 확인 
 초안과 K0 기록의 SHA-256, 해당 C4 실행 네 건의 독립 관측 성공을 확인한다. 검증 JSON에는 `scope`,
 `draft_sha256`, `k0_sha256`, `result`, `evidence_id`, `verified_execution_ids`가 필요하다.
 
+준비한 입고 작업과 초안을 격리 Gazebo에서 실행할 때는 새 상태 폴더를 사용한다. 준비 명령은 기존 원장을 읽어
+작업 정의와 궤적을 새 폴더에 복사한다. 실제 접촉·이탈을 거쳐 D2 작업이 완료되고 독립 K0가 네 C4 실행을
+관측한 경우에만 기록 도구가 검증 JSON을 만든다.
+
+```bash
+python3 tools/gazebo_intake_qualification.py prepare /tmp/ax-intake draft.json /tmp/ax-qualification
+python3 tools/run_gazebo_team_session.py --workflow intake-qualify --state-dir /tmp/ax-qualification \
+  arm_retraction_profiles_file:=/path/to/arm_retraction.json \
+  sim_placement_file:=/path/to/placement.json \
+  safety_robot_params_files:=robot_1=/path/to/robot1.yaml,robot_2=/path/to/robot2.yaml
+python3 tools/gazebo_intake_qualification.py record /tmp/ax-qualification \
+  /tmp/ax-qualification/run-XXXX/configuration.json verification.json
+```
+
+안전 설정에는 초안에 배정한 로봇의 파일을 지정한다. `record` 출력의 K0 경로를 아래 설치 명령의
+`observations.jsonl` 위치에 사용한다.
+격리 세션은 D2 작업이 완료·실패·취소되거나 기록 시간이 지나면 종료한다. 종료 상태는
+`sessions/gazebo-*/qualification-result.json`에 저장한다.
+
+격리 실행을 마친 뒤 `gazebo_intake_qualification.py publish-qualified`에 격리 상태 폴더,
+해당 실행의 `configuration.json`, 운반 세션의 `session.json`, 복구 문맥 ID를 순서대로 주면
+K0 근거를 대조하고 D4에서 새 예산을 조회하여 운반 세션의 실행 묶음을 등록한다.
+초안 준비부터 격리 실행과 등록까지 한 번에 처리하려면 `qualify-and-publish`에 초안, 새 격리 상태 폴더,
+운반 세션의 `session.json`, 복구 문맥 ID를 준다. 격리 런치의 안전·후퇴·배치 파일은 각각 `--launch-arg 이름:=값`으로 전달한다.
+
 ```bash
 python3 tools/install_verified_gazebo_intake.py draft.json verification.json observations.jsonl /tmp/ax-intake-inputs
 ```
+
+운반 세션을 사용한다면 설치 경로에 해당 상태 폴더의 `intake_bundle`을 지정한다. 검증 실행으로 예산을 이미
+소비한 경우 D4가 발급한 새 예산을 같은 하위 실행 ID에 받아 아래처럼 묶는다. 설치 도구는 원래 검증한
+초안과 비교해 A3 예산을 제외한 배정·목표·궤적이 일치하는 경우에만 등록한다.
+
+```bash
+python3 tools/prepare_gazebo_intake_budgets.py descriptor.json session.json recovery-context-id \
+  --draft qualified-draft.json > transport-draft.json
+python3 tools/install_verified_gazebo_intake.py transport-draft.json verification.json observations.jsonl \
+  /tmp/ax-intake/intake_bundle --qualified-draft qualified-draft.json
+```
+
+배치 확인 파일의 `locations` 항목에는 목적지의 등록 revision과 3축 배치 범위를 둔다. `frame: map`을 쓰면
+현재 실행의 지도 메타데이터로 실제 Gazebo 자세를 map 좌표에 옮긴다. `objects`에 등록 ID별
+`entity`와 `size_xyz_m`를 지정하면 이름을 대조하고 상자 전체가 범위 안에 안정적으로 남았는지 확인한다.
+배치 기록은 하역 결과가 도착한 뒤 수신한 실제 자세부터 모은다.
 
 ### Gazebo 입고 관측 자동 발행
 
@@ -152,6 +271,17 @@ python3 tools/install_verified_gazebo_intake.py draft.json verification.json obs
 `size_xyz_m`)를 담는다. 이 경로는 관측 출처를 `GROUND_TRUTH`로 유지하며 작업 생성 여부는 D2 입고 규칙이 판단한다.
 `intake_file`을 생략하면 런치가 같은 카탈로그를 공유하는 입고 파일과 빈 D2 작업 파일을 만든다. 기본 목적지는
 `station_src`에서 `station_dst`, `station_src_b`에서 `station_dst_b`이며 프로필의 `destination_rules`로 지정할 수 있다.
+한 출발 지점의 `destination_rules`를 목적지 목록으로 지정하면 D2가 등록 순서대로 사용 가능 상태, 물품 종류와 남은 용량을 확인해 선택과 예약을 같은 원장 작업으로 처리한다.
+`receipt_observation_source:=c2`를 선택하면 구역 안에서 관측한 map 좌표계 C2 표면을 입고 관측으로 전달한다.
+물체 ID가 없는 C2 표면은 입고 이력에서 식별 대기 상태로 남는다. `receipt_observation_source:=off`는 관측 생산을 끈다.
+`receipt_observation_source:=gazebo_surface`는 Gazebo 입고 ID와 신선한 C2 윗면이 같은 상자에 대응할 때 관측을 보낸다. 이때도 식별 출처는 `GROUND_TRUTH`다.
+`stage_receipt_sample:=true`는 새 Gazebo 실행의 임시 월드에서 갈색 상자를 출발 입고 위치에 배치한다.
+Gazebo 관측을 선택한 경우 입고 프로필을 생략하면 기본 rev3 프로필을 생성한다. 실행별 `simulation.json`의 `receipt_fixture`에 초기 배치 자세와 월드 해시를 남긴다.
+같은 파일에 실제 사용한 센서 갱신율, 이미지 너비, 카메라 지연 구독 여부, 물리 시간 간격을 기록한다.
+`shared_sim_battery:=true`를 쓰면 배터리 프로세스 하나가 Gazebo 월드 자세를 구독하고 로봇별 배터리 Topic으로 발행한다. 발행 주기는 STEADY, 잔량 계산은 sim 시간 기준이다.
+`separate_camera_bridge:=true`를 쓰면 RGB·RGB-D 영상 변환을 다른 `ros_gz_bridge` 프로세스에서 처리한다. LiDAR와 `/clock`은 기존 구독 주소와 설정을 사용한다.
+Gazebo 원시 RGB-D 점군은 해당 Topic에 ROS 구독자가 생길 때 연결된다. B1의 보정 점군은 요청될 때 동기화한 RGB와 깊이로 계산한다.
+관제에서 입고 이벤트, 등록 지점별 점유와 적재 상태를 볼 수 있다.
 
 `transporter_first_at_destination:=true`를 켜면 목적지에 운송 로봇을 먼저 보내고, 도착 결과·실제 정지·적재 유지
 근거가 확인된 뒤 조작 로봇을 보낸다. 두 차체가 동시에 인계 위치에 접근하는 경우와 비교할 개발용 옵션이다.
@@ -182,7 +312,25 @@ ros2 launch tools/team_simulation.launch.py agent_keystore:=/tmp/ax-team-securit
 `tools/report_team_advisory.py`로 D4 추론 상태 전이·결정, D2 원장 완료 상태, K0가 독립 관측한 Action 종료를
 확인할 수 있다. 이 기록은 개발 ADVISORY 실행을 정리한다.
 
-팀 실행 중 `tools/set_gazebo_agent_mode.py <session.json> off` 또는 `advisory`로 개발 모드를 바꾼다.
+별도로 인증된 ASSISTED 개발 구성에서 `assisted_agent_root`와 `assisted_d4_source`를 지정하면, D2는
+D4가 승인한 로봇 Agent의 후보 선호를 지금 준비된 집기 대상과 대조해 A3 요청에 전달할 수 있다.
+권한 정책은 해당 토픽의 상태와 결정 발행을 D4 인증 주체에 허용해야 한다. 중앙 계획의 승인 결정은
+`d2-live.json`의 `accepted_central_plan`에서 작업 순서 반영 결과를 볼 수 있다. 지원 범위는 등록된
+운반 단계와 정차 지점을 쓰는 작업 사이의 순서다. 앞 작업이 완료될 때까지 뒤 작업의 배정과 시작을 대기시키며,
+순서는 원장에 저장된다.
+
+서명한 개발 키 저장소와 plant enclave가 있는 Gazebo 운반 세션은 `agent_mode:=assisted`로 실행할 수 있다.
+`enable_development_assisted:=true`와 `agent_mode:=advisory`로 시작한 세션은 인증된 운영자가 도중에 전환할 수 있다.
+이 구성의 D4는 최신 상태를 대조해 E1 계획과 조작 로봇 E2 후보 결정을 발행한다. D2는 등록된 운반 순서와 준비된 집기
+목표에 해당하는 승인만 반영한다. 기존 키 저장소는 인증된 D2 구독 권한을 포함해 다시 서명해야 한다.
+
+같은 운반 세션에 `enable_development_spare:=true`와 개발 전용 `d4_budget_store`를 지정하면 첫 명령 전 교체를
+사용할 수 있다. 한 역할 로봇의 구동 차단을 확인하면 D2가 기존 배정을 원장에 보류한다. D4가 기존 배정에 발행한 명령이
+없고 물품이 출발지에 있으며 예비 로봇·통로의 상태가 맞는지 확인하면 새 배정과 실행 ID를 반환한다. D4는 기존 작업의
+미사용 예산을 새 실행 ID에 옮긴다. 새 배정에 맞춘 경로·입력을 등록한 후 운반이 시작된다. 실제 운반 중 실패가 확인되면
+남은 명령을 취소하고 두 로봇의 정지가 확인된 뒤 실패 종료한다. 물품 회수와 남은 인계 잠금은 별도 물리 근거가 필요하다.
+
+팀 실행 중 `tools/set_gazebo_agent_mode.py <session.json> off`, `advisory`, `assisted`로 개발 모드를 바꾼다.
 SROS2 세션은 `--keystore`에 실행 때 사용한 키 저장소를 준다. `d4_budget_store`는 기존 W5 원장의 읽기 전용
 조회에 연결한다. AX_1은 현재 작업의 C3 후보를, AX_2는 현재 배정의 위치 추정과 적재 상태를 근거로 의견을 남긴다.
 

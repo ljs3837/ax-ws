@@ -58,6 +58,9 @@ class ExecutionLedger:
             robot TEXT PRIMARY KEY, execution_id TEXT NOT NULL, reason TEXT NOT NULL)''')
         self.db.execute('''CREATE TABLE IF NOT EXISTS reconciliations (
             execution_id TEXT PRIMARY KEY, outcome TEXT NOT NULL, detail TEXT NOT NULL)''')
+        self.db.execute('''CREATE INDEX IF NOT EXISTS unresolved_executions_by_robot
+            ON executions (robot, execution_id)
+            WHERE state NOT IN ('REJECTED','ABORTED','CANCELED','ARRIVED')''')
         self.db.execute('''CREATE TABLE IF NOT EXISTS nav_retries (
             execution_id TEXT PRIMARY KEY, previous_id TEXT NOT NULL UNIQUE,
             hold_reason TEXT NOT NULL, hold_id TEXT NOT NULL, grant_id TEXT NOT NULL,
@@ -94,6 +97,12 @@ class ExecutionLedger:
     def held(self, robot):
         row = self.db.execute('SELECT * FROM holds WHERE robot=?', (robot,)).fetchone()
         return dict(row) if row else None
+
+    def unresolved(self, robot):
+        row = self.db.execute("SELECT execution_id FROM executions WHERE robot=? "
+                              "AND state NOT IN ('REJECTED','ABORTED','CANCELED','ARRIVED') "
+                              'LIMIT 1', (robot,)).fetchone()
+        return row['execution_id'] if row else None
 
     def _reserve_retry(self, approval, key, robot, request, hold):
         previous = self.get(approval.previous_id)
@@ -187,10 +196,9 @@ class ExecutionLedger:
             hold = self.held(robot)
             if hold and retry is None and corridor_handoff is None:
                 raise ValueError('Robot held; input recovery does not authorize resumption')
-            active = self.db.execute("SELECT execution_id FROM executions WHERE robot=? "
-                "AND state NOT IN ('REJECTED','ABORTED','CANCELED','ARRIVED')", (robot,)).fetchone()
+            active = self.unresolved(robot)
             if active:
-                raise ValueError('Robot has an unresolved execution: ' + active[0])
+                raise ValueError('Robot has an unresolved execution: ' + active)
             if check_ready:
                 check_ready()
             if retry is not None:
@@ -231,7 +239,7 @@ class ExecutionLedger:
                 raise ValueError('No matching local goal')
             if reconciled and state == 'UNKNOWN':
                 raise ValueError('Nav2 has no terminal result for the saved UUID')
-            if reconciled and row['state'] == state:
+            if state in self.TERMINAL and row['state'] == state:
                 self.db.execute('COMMIT')
                 return
             allowed = {'ACTIVE', 'CANCEL_REQUESTED'}
@@ -239,11 +247,8 @@ class ExecutionLedger:
                 allowed.update(('SENDING', 'UNKNOWN'))
             # Cancel acknowledgement can arrive after Nav2 finishes the same goal.
             # The live result callback still belongs to that original goal handle.
-            late_result_after_cancel_rejection = (
-                row['state'] == 'UNKNOWN' and row['detail'] == 'INPUT_CANCEL_REJECTED'
-                and state != 'UNKNOWN'
-            )
-            if row['state'] not in allowed and not late_result_after_cancel_rejection:
+            late_owned_result = row['state'] == 'UNKNOWN' and state in self.TERMINAL
+            if row['state'] not in allowed and not late_owned_result:
                 raise ValueError('Result conflicts with local execution state')
             if state in ('CANCELED', 'ABORTED', 'UNKNOWN'):
                 self.hold(row['robot'], execution_id, 'NAV2_' + state)

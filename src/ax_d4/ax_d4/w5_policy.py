@@ -428,6 +428,43 @@ class W5PolicyLedger:
             'used_time_s': row['elapsed'], 'frozen': bool(row['frozen']),
         } for row in rows)
 
+    def rebind_unused_grants(self, task_id, replacements):
+        """Move the four pre-start execution allowances without replenishing their budgets."""
+        before, after = set(replacements), set(replacements.values())
+        if self.read_only or not task_id or len(before) != 4 or len(after) != 4 or before & after:
+            return False
+        with closing(self._connect()) as connection, connection:
+            connection.execute('BEGIN IMMEDIATE')
+            contexts = connection.execute('SELECT DISTINCT recovery_context_id FROM w5_holds '
+                                          "WHERE task_id=? AND recovery_context_id<>''", (task_id,)).fetchall()
+            if len(contexts) != 1:
+                return False
+            budgets = connection.execute('''SELECT b.*, EXISTS (
+                SELECT 1 FROM w5_attempts a WHERE a.budget_grant_id=b.budget_grant_id
+                ) AS used FROM w5_budgets b WHERE b.recovery_context_id=? AND b.kind='GRASP_ATTEMPT' ''',
+                                         (contexts[0][0],)).fetchall()
+            seen = set()
+            updates = []
+            for budget in budgets:
+                permitted = budget['allowed_execution_ids'].splitlines()
+                scope = set(permitted)
+                if not scope & (before | after):
+                    continue
+                if (not (scope <= before or scope <= after) or len(scope) != len(permitted)
+                        or scope & seen or budget['frozen'] or budget['used']
+                        or budget['granted_attempts'] < len(scope) or budget['time_budget_s'] <= 0):
+                    return False
+                seen.update(scope)
+                if scope <= before:
+                    updated = '\n'.join(replacements[identifier] for identifier in permitted)
+                    updates.append((updated, budget['budget_grant_id']))
+            if seen == after:
+                return True
+            if seen != before:
+                return False
+            connection.executemany('UPDATE w5_budgets SET allowed_execution_ids=? WHERE budget_grant_id=?', updates)
+            return True
+
     @staticmethod
     def _context_has_remaining_budget(connection: sqlite3.Connection,
                                       recovery_context_id: str) -> bool:
