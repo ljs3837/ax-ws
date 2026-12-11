@@ -7,7 +7,7 @@
 - A1 모델·센서·시험 구현이 추가됐다. [A1 안내](guides/A1_MODEL_ASSETS.md)와 [검증 증거](evidence/a1/)를 따르며 G1·운반·안전·Agent 완료와 구분한다.
 - A2 기본 제어(ros2_control 구성·흡착 부착 플러그인·공구 노드)와 개발 시험 도구가 추가됐다. [ax_control 안내](../src/ax_control/README.md)를 따르며, A4 게이트가 없고 물리 설정이 잠정값이므로 G1·하중 성능 완료와 구분한다.
 - 바퀴 회전 병진과 S005 바퀴 미끄럼 설정 후보의 검증 근거는 [S005 바퀴 미끄럼 검증·공유 자료](evidence/wheel_slip/)에 있다. A1·A2·A4·B2·D1 참고용이며, S005는 운영 모델에 반영하지 않은 개발용 후보이고 성능은 판정하지 않았다(`not_judged`).
-- [통합 상세설계](design/DETAILED_DESIGN.md)는 목표 계약, [팀 공통 일정](management/TEAM_SCHEDULE.md)은 A1~E4 산출물·의존성·단계·검증을 관리한다. 번호별 담당은 확정했고 기간은 2026-10-28 ~ 2027-01-28(개발 2개월·시험 1개월)이다.
+- [통합 상세설계](design/DETAILED_DESIGN.md)는 목표 계약, [팀 공통 일정](management/TEAM_SCHEDULE.md)은 A1~E4 산출물·의존성·단계·검증을 관리한다. 이종수·엄승연이 수행하며 기간은 2026-10-28 ~ 2027-01-28(개발 2개월·시험 1개월)이다.
 - 이전 개발 구성의 소스와 인터페이스·검증·집게 비교·팔 사양·외부 저장소 검토 문서, 검증 자료는 커밋 `4f85007` 이력으로만 남긴다. 이전 구현은 **G1 미충족** 상태였으며, 이력의 수치·시험 결과를 새 구현의 통과 근거로 해석하지 않는다. 경위와 조회 방법은 [이전 구현 기록](management/TEAM_SCHEDULE.md#이전-구현-기록)을 따른다.
 - 설계 원칙은 본설계 하나, 전체 일정·업무 분담은 공통 일정 하나로 관리한다. 공유 인터페이스의 이름·QoS·필드 세부는 본설계 7절을 구체화한 인터페이스 계약 문서를 따른다. 채택된 임시 초안은 흡수 후 제거한다.
 
@@ -58,7 +58,7 @@ Schema 2와 배터리 연동을 확인할 때는
 | 문서 | 내용 | 상태 |
 |---|---|---|
 | [DETAILED_DESIGN](design/DETAILED_DESIGN.md) | 조작·운송 역할 협업 그룹, A~E 기능, 상태 머신·통신·검증 목표 | 운영 무인·자동 입고·중앙 전체 계획·D 실행·역할별 예비·인증/관제 목표. 구현 완료 아님 |
-| [TEAM_SCHEDULE](management/TEAM_SCHEDULE.md) | 팀 공통 일정, A1~E4·공통 계약·통합/장시간 시험·완료 관문 | 1 이종수·2 양현승·3 김성민·4 엄승연. 2026-10-28 ~ 2027-01-28, 주차 계획은 초안 |
+| [TEAM_SCHEDULE](management/TEAM_SCHEDULE.md) | 팀 공통 일정, A1~E4·공통 계약·통합/장시간 시험·완료 관문 | 1·2번 이종수, 3·4번 엄승연. 2026-10-28 ~ 2027-01-28, 주차 계획은 초안 |
 | [INTERFACE_CONTRACT](design/INTERFACE_CONTRACT.md) | A~E 공유 Topic·Service·Action 이름·QoS·최신성·소유 작업, `src/ax_interfaces` 타입 | K0 계약, 2026-11-08 승인 |
 | [BATTERY_CONTRACT_AND_PLAN](design/BATTERY_CONTRACT_AND_PLAN.md) | 표준 BatteryState 입력, B4 검증·LOW 경고, A4 연결과 미확정 정책 | W2 후속 구현·팀 합의 대기 |
 | [GIT_UPLOAD_POLICY](management/GIT_UPLOAD_POLICY.md) | 포함·제외 파일과 확인 방법 | build/install/log 제외, 모델 자산·외부 LICENSE 포함 |

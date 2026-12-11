@@ -1,4 +1,4 @@
-# D3 통로 허가·점유 — 김성민 W3
+# D3 통로 허가·점유 — 엄승연 담당
 
 `RequestCorridorEntry`, `ReleaseCorridor`, `CorridorStateList`의 기존 계약을 사용한다.
 다른 담당자의 Nav2·작업 배정·A4 게이트를 변경하거나 구동 명령을 보내지 않는다.
@@ -203,7 +203,7 @@ D3는 속도 세 개와 STOPPED 보고를 검증한다. 0.5초 연속 정지의 
 ### 후속: 실제 ROS2/Gazebo Schema 2·배터리 연결 확인
 
 2026-11-23 `run_kim_gazebo_schema2_review.py`로 설치된 원본 simulation launch, 두 로봇의
-Gazebo 물리·제어기·sim_battery, A4/B4와 내 D3를 실제 실행했다. 기존 김성민 시험 domain
+Gazebo 물리·제어기·sim_battery, A4/B4와 D3를 실제 실행했다. D3 시험 domain
 138~140에서 잠금·그래프 충돌 검사를 거쳤고 Gazebo partition도 매번 분리했다.
 원본 설정 파일은 수정하지 않았으며 임시 설정에서 battery_required=true만 지정했다.
 모든 주행·팔·운영 허가 플래그와 영역·통로 승인 보류는 유지했다.

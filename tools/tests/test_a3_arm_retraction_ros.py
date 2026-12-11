@@ -23,7 +23,7 @@ _DOMAIN_STATE = None
 
 
 def setUpModule():
-    """김성민에게 배정된 domain만 잠그고 운영 이름 충돌을 검사한다."""
+    """A3 시험 domain만 잠그고 운영 이름 충돌을 검사한다."""
     global _DOMAIN_STATE
     _DOMAIN_STATE = ros_test_domain.enter_module_domain(ros_test_domain.A3_DOMAINS, r'^/ax/')
 

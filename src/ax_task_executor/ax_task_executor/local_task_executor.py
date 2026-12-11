@@ -358,7 +358,7 @@ class LocalTaskExecutor(MockExecutor):
 
     # lease 요청을 판정기에 넘기고 응답을 채운다(lease 콜백 그룹, 직렬)
     def on_check(self, request, reply):
-        # 승연님 A4·양현승님 A2의 명령 확인에 답합니다. 요청자가 자기 권한을 등록하지 못하게 합니다.
+        # A4·A2의 명령 확인에 답합니다. 요청자가 자기 권한을 등록하지 못하게 합니다.
         # 역할: 명령 확인 요청을 판정하고 서비스 응답 필드를 채웁니다.
         return fill_lease_reply(self.checker, request, reply)
 

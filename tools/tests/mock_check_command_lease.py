@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""성민님 A3의 미구현 CheckCommandLease 서버를 대신하는 W1 전용 Mock.
+"""A3의 미구현 CheckCommandLease 서버를 대신하는 W1 전용 Mock.
 
 보안 경고: 실제 허가 시스템이 아니다! 실제 로봇에 연결하거나 승인 근거로 사용 금지.
 기본은 무조건 거절. 연습용 허용은 환경변수 AX_W1_MOCK_ALLOW=1을 지정해야 함.

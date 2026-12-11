@@ -1,5 +1,5 @@
 """Check only Kim's new W3 packages with the repository's ROS style tools."""
-# [검사 범위] 김성민님 W3 패키지의 형식·문서 주석 규칙 검사입니다. 로봇 동작을 검사하지 않습니다.
+# [검사 범위] A3·B3·C3·D3 W3 패키지의 형식·문서 주석 규칙 검사입니다. 로봇 동작을 검사하지 않습니다.
 from pathlib import Path
 
 from ament_flake8.main import main_with_errors

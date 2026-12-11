@@ -58,7 +58,7 @@
 Linux 원장의 잠금 대기 p99는 약 17~21ms였다. 느린 저장소에서는 앞 요청의 커밋을 기다리는
 시간이 병렬 요청에 누적된다. 이는 확인된 지연 기여 요인이지만 과거 109.5ms 초과 원인 확정은 아니다.
 
-원본 JSON에서 만든 [분석 요약](../evidence/kim_validation_2026-11-14/lease_latency_investigation.json)에
+원본 JSON에서 만든 [분석 요약](../evidence/a3_lease_validation_2026-11-14/lease_latency_investigation.json)에
 각 회차의 단계별 분위수와 느린 요청 5개의 구간을 함께 저장했다. 모든 개별 요청과 pytest 로그는
 개인 docs/reports/a3_latency_investigation 아래에 보관하며 기본 업로드 대상에서 제외한다.
 
