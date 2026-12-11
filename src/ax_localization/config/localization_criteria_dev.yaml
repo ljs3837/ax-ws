@@ -4,7 +4,7 @@
 #   물리 설정·채택 지도가 바뀌면 다시 정한다. 소비자 허용치 근거: Nav2 xy_goal_tolerance 0.1 m·yaw_goal_tolerance 0.1 rad
 #   (ax_navigation/launch/navigation.launch.py). 이 값이 바뀌면 주행 중 오차 기준을 다시 본다.
 # 근거 문서: src/ax_localization/README.md, src/ax_localization/maps/ax_warehouse/README.md 'AMCL 회귀 (2026-11-12)' 절,
-#   docs/management/TEAM_SCHEDULE.md 'W2 양현승 A2·B2 진행 — 2026-11-14' 절.
+#   docs/management/TEAM_SCHEDULE.md 'W2 A2·B2 진행 — 2026-11-14' 절.
 # 사용: check_localization.py --criteria(측정 시), --rejudge·--batch(ROS 없이 과거 결과, 2026-11-14 1.5단계).
 #   판정 값은 PASS·FAIL·not_judged·not_applicable·recorded다. B2-L3(health 원시 기록)·LD-3(종료 원인·감독 진단)과
 #   B2-L4~L7(원시 기록·감독 진단의 과신·도약 감지·재위치)은 2026-11-14 연결했다. 사건 시험(B2-L5~L7)이 노출되지 않은

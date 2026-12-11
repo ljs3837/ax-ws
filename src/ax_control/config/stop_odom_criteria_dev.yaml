@@ -3,7 +3,7 @@
 # 성격: G1(11-22) 판정과 회귀 확인을 위한 개발용 기준. 현재 시뮬레이션(개발 물리 설정, 평면, S005 slip1 0.05)에서 정했으며
 #   물리 설정이 바뀌면 다시 정한다. 범위 밖: A4 게이트 경유 정지(A4 기준), 적재·고속·장거리·경사, 실물.
 # 근거 문서: src/ax_control/README.md '정지 피드백'·'S005·AX_2 갱신 뒤 재확인 (2026-11-13)' 절,
-#   docs/management/TEAM_SCHEDULE.md 'W2 양현승 A2·B2 진행 — 2026-11-14' 절(바퀴 직진·회전 비율).
+#   docs/management/TEAM_SCHEDULE.md 'W2 A2·B2 진행 — 2026-11-14' 절(바퀴 직진·회전 비율).
 # 사용: check_stop_feedback.py·check_wheel_calibration.py --criteria, 과거 결과는 a2_criteria.py --rejudge·--batch
 #   (2026-11-14 1.5단계). 판정 값은 PASS·FAIL·not_judged·not_applicable·recorded다.
 # 시간 기준: 물리 판정 값은 모두 sim time(s)이다. 부하 단계(L0~L2)와 관계없이 같은 값을 적용한다.

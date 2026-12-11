@@ -1,8 +1,8 @@
-# 김성민 담당과 현재 상대 구현의 연결 점검 — 2026-11-17
+# A3·B3·C3·D3와 연동 모듈의 연결 점검 — 2026-11-17
 
 후속: 11-18 main 776773c에서 A4의 피드백 기반 STOPPED 판정과 C2 표면 계산·어댑터가 추가됐다.
 아래 A4 UNKNOWN 고정·C2 미구현 설명은 346d7bf 당시 기록이다. 현재 상태는
-[11-18 점검](KIM_MAIN_776773C_REVIEW_2026-11-18.md)으로 구분한다.
+[11-18 점검](A3_B3_C3_D3_MAIN_776773C_REVIEW_2026-11-18.md)으로 구분한다.
 기준 main 346d7bf 및 로컬 B3/A3 기록·핵심 주석 보완 위에서 작업했다.
 다른 담당자의 소스·설정·시험은 수정하지 않았다. 전체 물리 작업의 통합 완료를 주장하지 않는다.
 
@@ -75,4 +75,4 @@ ros2 launch ax_task_executor team_handoff.launch.py with_w3:=true
 
 이번 개인 로그: docs/reports/team_integration_20261117/{unit,ros}.{log,xml}, build.log,
 launch_args.log, latency.json. 승인 상태·실제 공동 시험 절차는
-[B3/A3 검증 기록](KIM_B3_A3_VALIDATION_2026-11-17.md)을 따른다.
+[B3/A3 검증 기록](B3_A3_VALIDATION_2026-11-17.md)을 따른다.

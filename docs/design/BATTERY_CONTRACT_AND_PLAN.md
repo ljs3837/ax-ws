@@ -170,7 +170,9 @@ NORMAL/LOW
 
 ## 6. 담당자별 작업 계획
 
-### A2 현승님 — 배터리 상태 생산 및 Gazebo 연동
+### 이종수
+
+#### A2 — 배터리 상태 생산 및 Gazebo 연동
 
 1. `BatteryState.msg` 확정안에 맞춰 Gazebo 배터리 플러그인/모델 입력을 정의한다.
 2. `robot_1`, `robot_2` 각각 `/ax/robot_<n>/battery/state`를 발행하고 `robot_id`·namespace 일치 검사를 넣는다.
@@ -180,7 +182,19 @@ NORMAL/LOW
 
 완료 기준: 각 로봇이 10 Hz 권장 주기로 최신 상태를 발행하고, stale/invalid를 정상 잔량으로 위장하지 않으며, Gazebo에서 충전 상태 전이가 재현된다.
 
-### B4 승연 — 배터리 위험도 판단 및 `SafetyState` 반영
+#### D2 — 배터리 부족 시 작업 배정 제한
+
+1. `RobotSummary`에 배터리 요약 필드를 추가할지 결정 후 `FleetSnapshot` 생성·검증을 반영한다.
+2. LOW 로봇의 신규 장거리/고부하/팔 작업 제한, CRITICAL/UNKNOWN 로봇의 신규 작업 금지를 배정 규칙에 추가한다.
+3. 공동 운반은 양쪽 로봇의 배터리 조건을 모두 만족해야 하며, 한쪽 위험이면 그룹 작업을 보류한다.
+4. 배터리 stale/invalid를 `missing_sources`와 배정 거절 사유로 남긴다.
+5. 복구 후 새 assignment generation, 작업 재개 조건, 예비 로봇 재배정을 기존 D4 원장과 연결한다.
+
+완료 기준: D2가 배터리 상태를 정상으로 추측해 배정하지 않고, LOW/CRITICAL/UNKNOWN/복구 각 상태에서 배정 결과와 근거를 재현할 수 있다.
+
+### 엄승연
+
+#### B4 — 배터리 위험도 판단 및 `SafetyState` 반영
 
 1. `BatteryState` 입력 검증기와 freshness 판정기를 기존 B4 관측 검증 구조에 추가한다.
 2. LOW/CRITICAL/UNKNOWN 규칙, 히스테리시스, 연속 샘플 조건을 설정 파일로 분리한다. 숫자는 결정 전 parameter로 둔다.
@@ -190,7 +204,7 @@ NORMAL/LOW
 
 완료 기준: 배터리 위험 시 기존 `SafetyState` 주기·QoS·`StateMeta` 규칙을 지키고, 오래된 값으로 CLEAR를 발행하지 않는다.
 
-### A4 승연 — 위험 시 주행·팔 동작 차단
+#### A4 — 위험 시 주행·팔 동작 차단
 
 1. A4 safety gate가 `SafetyState`의 배터리 reason/level과 freshness를 기존 차단 조건으로 처리하도록 연결한다.
 2. 위험 시 주행 속도 0, 방향 허가 false, `arm_allowed=false`를 보장한다.
@@ -199,16 +213,6 @@ NORMAL/LOW
 5. 복구 시 자동 CLEAR를 허용하지 않고 기존 `ClearFault`·재개 조건·다른 차단 사유 유지 규칙을 적용한다.
 
 완료 기준: robot_1 위험이 robot_2 A4 게이트에 영향을 주지 않고, 위험 로봇은 stale/invalid 상태에서도 허가를 내지 않으며, 정지 확인 전 재개되지 않는다.
-
-### D2 현승님 — 배터리 부족 시 작업 배정 제한
-
-1. `RobotSummary`에 배터리 요약 필드를 추가할지 결정 후 `FleetSnapshot` 생성·검증을 반영한다.
-2. LOW 로봇의 신규 장거리/고부하/팔 작업 제한, CRITICAL/UNKNOWN 로봇의 신규 작업 금지를 배정 규칙에 추가한다.
-3. 공동 운반은 양쪽 로봇의 배터리 조건을 모두 만족해야 하며, 한쪽 위험이면 그룹 작업을 보류한다.
-4. 배터리 stale/invalid를 `missing_sources`와 배정 거절 사유로 남긴다.
-5. 복구 후 새 assignment generation, 작업 재개 조건, 예비 로봇 재배정을 기존 D4 원장과 연결한다.
-
-완료 기준: D2가 배터리 상태를 정상으로 추측해 배정하지 않고, LOW/CRITICAL/UNKNOWN/복구 각 상태에서 배정 결과와 근거를 재현할 수 있다.
 
 ## 7. 구현 순서와 통합 시험
 

@@ -29,7 +29,7 @@ _DOMAIN_STATE = None
 
 
 def setUpModule():
-    """기존 김성민 domain만 예약하고 운영 이름 충돌을 확인합니다."""
+    """A3·C4 시험 domain만 예약하고 운영 이름 충돌을 확인합니다."""
     global _DOMAIN_STATE
     _DOMAIN_STATE = ros_test_domain.enter_module_domain(ros_test_domain.A3_DOMAINS, r'^/ax/')
 
