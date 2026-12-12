@@ -205,7 +205,8 @@ map-frame PICK은 현재 물체의 C3 후보를 읽는다. 설치 후 생성한 
 `--capture-scenes`를 주면 계획 요청 대신 네 장면의 캡처 설정을 읽고, 장면 수집과 초안 조립을 한 번에 실행한다.
 설정 JSON의 키는 `load_pick_and_stow-pick`, `load_pick_and_stow-place`, `unload_place-pick`,
 `unload_place-place`다. 각 항목에는 준비된 장면의 `profile`과 `session` 경로를 넣는다.
-두 번째 상자가 들어 있는 장면은 `simulation_manifest`도 지정한다. 각 경로는 설정 JSON의 폴더를 기준으로 읽는다.
+새 세션은 기록된 Gazebo 파티션과 ROS 도메인으로 해당 실행의 A1 manifest를 찾는다. 이 정보가 없는 예전
+두 상자 세션은 `simulation_manifest`를 지정한다. 각 경로는 설정 JSON의 폴더를 기준으로 읽는다.
 장면 프로필에 `automatic_box_path`를 설정하면 등록 SDF에서 대상 상자의 외곽 크기를 읽고, 집기 시점에 관측한
 상자 자세로 접근·접촉·이탈 자세를 만든다. `approach_m`과 `retreat_m`를 지정한다. 놓기에는 선택한 장면
 좌표계의 `place_center_xyz_m`과 `place_yaw_rad`도 넣는다. 이 모드에서도 기존 관절·충돌 검사와 격리 실행 근거를 사용한다.
@@ -309,13 +310,26 @@ ros2 launch tools/team_simulation.launch.py agent_keystore:=/tmp/ax-team-securit
 부여한다. 사용자가 마련한 장치 정책은 `--plant-policy`로 함께 서명할 수 있다.
 공개 설계 및 사용법은 [ROS 2 접근 제어 문서](https://repo.test.ros2.org/en/jazzy/Tutorials/Advanced/Security/Access-Controls.html)를 따른다.
 
-`tools/report_team_advisory.py`로 D4 추론 상태 전이·결정, D2 원장 완료 상태, K0가 독립 관측한 Action 종료를
-확인할 수 있다. 이 기록은 개발 ADVISORY 실행을 정리한다.
+실행의 `state_dir`를 지정해 제안 판정에서 작업 결과까지 한 번에 조회한다.
+
+```bash
+python3 tools/report_team_advisory.py /tmp/ax-intake
+```
+
+| 출력 | 확인할 내용 |
+|---|---|
+| `decisions` | D4가 기록한 계획·후보 의견별 결정 집계. `1`은 승인, `2`는 거절, `3`은 기록 전용이다. |
+| `applied_central_plan_orders` | D2가 작업 순서를 원장에 기록한 사건. 계획 ID, 스냅샷 ID, 작업 ID, 선행 작업을 확인한다. 원장이 오래된 사건을 정리한 뒤에는 일부 기록이 없을 수 있다. |
+| `current_task_start_constraints` | 현재 원장에 남은 작업별 선행 조건. 원장 파일이 없으면 `null`이다. |
+| `central_plan_diagnostics` | 실행별 D2 보고서에 남은 마지막 계획 반영 결과. `AGENT_TASK_ORDER_RECORDED`는 저장, `AGENT_TASK_ORDER_STATE_CHANGED`는 반영 전 상태 변경이다. |
+| `task_states`, `observed_action_outcomes` | D2의 작업 상태 집계와 K0가 실제로 관측한 주행·조작 Action 결과다. |
+
+D4 승인, D2 순서 저장, 실제 운반 완료는 각각 다른 근거에서 확인한다.
 
 별도로 인증된 ASSISTED 개발 구성에서 `assisted_agent_root`와 `assisted_d4_source`를 지정하면, D2는
 D4가 승인한 로봇 Agent의 후보 선호를 지금 준비된 집기 대상과 대조해 A3 요청에 전달할 수 있다.
 권한 정책은 해당 토픽의 상태와 결정 발행을 D4 인증 주체에 허용해야 한다. 중앙 계획의 승인 결정은
-`d2-live.json`의 `accepted_central_plan`에서 작업 순서 반영 결과를 볼 수 있다. 지원 범위는 등록된
+`run-*/d2-live.json`의 `accepted_central_plan`에 작업 순서 반영 결과가 기록된다. 지원 범위는 등록된
 운반 단계와 정차 지점을 쓰는 작업 사이의 순서다. 앞 작업이 완료될 때까지 뒤 작업의 배정과 시작을 대기시키며,
 순서는 원장에 저장된다.
 
@@ -342,5 +356,20 @@ SROS2 세션은 `--keystore`에 실행 때 사용한 키 저장소를 준다. `d
 | C3 후보 순위 | `c3_ranking_model_dir` |
 | D2 주행 구간 예상 시간 표시 | `eta_model_dir`, `eta_catalog_file` |
 
-B2와 A4 진단 점수는 기존 안전 기준과 독립적으로 기록한다. C3 순위 및 D2 예상 시간이 모델을 사용할 수 없으면
+B2와 A4 진단 점수는 기존 안전 기준과 독립적으로 기록한다. C3 순위 및 D2 예상 시간 모델을 사용할 수 없으면
 기존 규칙과 기준 시간으로 돌아간다.
+
+## 통합 재검증 기록 — 2026-12-11
+
+| 조건 | 확인한 결과 |
+|---|---|
+| Jazzy 빌드 | ROS 패키지 19개 빌드 성공. 변경한 E1과 D2를 다시 설치했다. |
+| rev3 기본 상자 2개 입고 | Gazebo에서 `sample_fit_medium_01`, `sample_fit_medium_02`가 별도 작업으로 등록됐다. 각각 `station_src → station_dst`, `station_src_b → station_dst_b`에 대응했다. |
+| C1·C2 센서 입고 | 기본 시작 자세의 AX_1에서 C2가 빈 C1 검출 메시지를 276회 받았다. 일치하는 상자 표면 관측과 입고 작업은 생성되지 않았다. 상자가 보이는 관측 자세에서 다시 확인해야 한다. |
+| E1 기록 전용 실험 | 재현용 추론 응답을 사용한 Gazebo `ADVISORY` 세션에서 D4가 계획 53건을 `MODE_RECORD_ONLY`로 기록했다. 두 작업은 `QUEUED`를 유지했고 D2 실행 순서 기록은 0건이었다. |
+| E1·D2 승인 및 E2 범위 회귀 | 승인된 선행 조건의 원장 재시작 복원, 선행 작업 실패 시 대기, 같은 시각의 상충 상태 차단을 확인했다. E2는 다른 로봇과 이전 배정 세대의 상태를 걸러 내고 검증된 집기 후보만 제안했다. |
+| Gazebo 2대 운반 | 두 차례 모두 출발지 Nav2 도착과 양쪽 인계 잠금에 성공했다. 첫 시험의 집기는 `SAFETY_STOP:SAFETY_STAMP_FUTURE`, `/clock` 발행 상한을 250 Hz로 설정한 재시험은 `ACTUATION_STOP_UNCONFIRMED`에서 멈췄다. 두 경우 모두 D2가 집기를 `UNCERTAIN`으로 기록하고 후속 단계 전송을 막았다. |
+| Gazebo 4대 대기 60초, 저부하 프로필 | Nav2 네 대와 대기 D2를 함께 띄웠다. 평균 RTF 0.503, 최저 5초 구간 0.420, LiDAR 8개 중 최대 수신 간격 0.219초였다. 앞·뒤 LiDAR와 위치 입력의 무효 집계는 0회였다. 이 계측 런치에는 통로 관측 생산자가 없어 B4는 네 로봇 모두 `SENSOR_STALE`을 냈다. |
+
+운영 모델로 생성한 `ASSISTED` 계획 반영, 신규 상자의 집기부터 목적지 적치까지, 4대 동시 운반은 미검증이다.
+운반에서 가져온 D1 주행 시간 표본은 한 작업의 두 구간이다. ETA 학습에 필요한 서로 다른 작업 최소 10건을 채워야 한다.

@@ -29,7 +29,9 @@ class WatchdogTest(unittest.TestCase):
     def test_each_input_can_expire(self):
         for source in watchdog.InputWatchdog.LIMITS:
             guard = self.ready()
-            guard.observe(source, 8., 100.)
+            guard.reset()
+            for signal in guard.LIMITS:
+                guard.observe(signal, 8. if signal == source else 10., 100.)
             self.assertEqual(guard.reason(10, 100), source.upper() + '_STALE')
 
     def test_receive_timeout_even_when_sim_clock_paused(self):
@@ -49,8 +51,11 @@ class WatchdogTest(unittest.TestCase):
 
     def test_replayed_old_stamp_does_not_refresh(self):
         guard = self.ready()
-        guard.observe('front', 9., 100.)
-        self.assertEqual(guard.reason(10, 100), 'FRONT_STALE')
+        guard.observe('front', 9., 100.4)
+        self.assertEqual(guard.reason(10.1, 100.4), '')
+        self.assertEqual(guard.samples['front'][:2], (10., 100.))
+        guard.observe('rear', 10.2, 100.4)
+        self.assertEqual(guard.reason(10.2, 100.51), 'FRONT_STALE')
 
     def test_invalid_and_future_input(self):
         guard = self.ready()

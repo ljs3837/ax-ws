@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize preserved team advisory runs for later E4 evaluation."""
+"""Summarize Agent decisions, D2 scheduling, and observed action results."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -30,17 +30,24 @@ def observed_goals(paths):
     return result
 
 
-def task_states(database):
+def d2_records(database):
     if not database.is_file():
-        return None
+        return None, None, None
     names = ('unspecified', 'queued', 'assigned', 'running', 'completed', 'failed', 'canceled', 'retry_pending')
     counts = Counter()
+    constraints = {}
     with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as db:
-        for (raw,) in db.execute('SELECT state_json FROM tasks'):
+        db.execute('BEGIN')
+        for task_id, raw in db.execute('SELECT task_id, state_json FROM tasks ORDER BY task_id'):
             task = json.loads(raw)
             state = task['task_state']
             counts[names[state] if type(state) is int and 0 <= state < len(names) else 'unknown'] += 1
-    return dict(counts)
+            if task.get('start_after_tasks'):
+                constraints[task_id] = task['start_after_tasks']
+        orders = [dict(json.loads(payload), event_id=event_id, task_id=task_id)
+                  for event_id, task_id, payload in db.execute(
+                      "SELECT id, task_id, payload_json FROM events WHERE kind='AgentTaskOrder' ORDER BY id")]
+    return dict(counts), constraints, orders
 
 
 def summarize(directory):
@@ -78,13 +85,21 @@ def summarize(directory):
     if (directory / 'k0.jsonl').is_file():
         paths.append(directory / 'k0.jsonl')
     configurations = []
+    plan_diagnostics = []
     for path in sorted(directory.glob('run-*/configuration.json'), key=lambda item: item.stat().st_mtime_ns):
         configuration = json.loads(path.read_text(encoding='utf-8'))
         configurations.append({'file': str(path), **configuration})
+        diagnostic = path.with_name('d2-live.json')
+        if diagnostic.is_file():
+            report = json.loads(diagnostic.read_text(encoding='utf-8'))
+            if report.get('accepted_central_plan') is not None:
+                plan_diagnostics.append({'file': str(diagnostic), 'result': report['accepted_central_plan']})
+    states, constraints, orders = d2_records(directory / 'd2.sqlite')
     return dict(run=str(directory.resolve()), last_snapshot_id=snapshot, decisions=decisions,
                 reasoning_transitions=reasoning, wait_cycles=waits, agent_modes=mode_transitions,
                 ledger_totals_include_restarts=True, configurations=configurations,
-                task_states=task_states(directory / 'd2.sqlite'),
+                task_states=states, applied_central_plan_orders=orders,
+                current_task_start_constraints=constraints, central_plan_diagnostics=plan_diagnostics,
                 k0_observations=[str(path) for path in paths], observed_action_outcomes=observed_goals(paths))
 
 

@@ -72,9 +72,17 @@ CUDA 추론을 비교할 때는 `bash tools/setup_vision.sh cuda`로 별도 환�
 ROS 환경을 불러온 뒤 `.venv-vision-cuda/bin/activate`를 source하고, C1 런치에
 `device:=cuda:0`을 넘긴다. 기본 실행 장치는 `cpu`다.
 
+WSL에서 작업 폴더의 가상환경이 누락되거나 복사 과정에서 잘렸다면, 팀 실행 인자 `c1_python`에
+정상 동작하는 WSL 가상환경의 `bin/python` 절대 경로를 지정할 수 있다. 실행 전 해당 인터프리터로
+`python -c 'import torch, ultralytics'`를 실행해 의존성 로딩을 확인한다.
+
 현재 창고의 갈색 상자를 새 수집 대상으로 지정하려면 `tools/collect_box_dataset.py`에 `--box-entity sample_fit_medium_01`을 준다.
 빨간 상자를 오탐 사례에 포함하려면 같은 명령에 `--negative-entity sample_reject_wide_01`을 추가한다.
 `tools/evaluate_box_operating_points.py`는 학습·검증 영상과 겹치지 않는 평가 분할에서 신뢰도별 오탐·미탐과 추론 시간 p95를 기록한다.
+
+2026-12-11에 기존 `box_w4_confirmation`의 평가 영상 30장과 `last.pt`로 실행 기준을 재측정했다.
+CPU, 입력 320 px, IoU 0.50에서 신뢰도 0.25·0.45·0.60의 오탐은 각각 3·1·0건이었다.
+세 기준의 정탐은 모두 24건, 미탐은 모두 0건이었다. 기존 시뮬레이션 평가 분할의 재측정이므로 다른 상자나 실물 성능은 별도로 확인한다.
 
 C2의 `camera`·`camera_frame`을 같은 카메라로 맞추고 `detection_topic:=perception/detections`를
 설정한다. 검출은 B1 컬러 영상의 원본 stamp와 optical frame을 유지한다. 클래스 검출은 작업의

@@ -62,7 +62,7 @@ def verified_warehouse(world_file, map_info_file):
 def validated_stock_clone(simulation_manifest, original_digest):
     """Bind the second stock sample to the exact staged world recorded by A1."""
     fixture = simulation_manifest['receipt_fixture']
-    if 'sample_fit_medium_02' not in fixture['objects']:
+    if 'sample_fit_medium_02' not in fixture.get('objects', {}):
         return False
     staged = Path(simulation_manifest['world'])
     if (fixture['source_world_sha256'] != original_digest
