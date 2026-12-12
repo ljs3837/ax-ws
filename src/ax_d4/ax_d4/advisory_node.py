@@ -18,6 +18,7 @@ from ax_interfaces.msg import (
 from ax_e1.planning import validate_draft
 from ax_interfaces.srv import QueryBudget, SetOperationMode
 from jsonschema import ValidationError
+from .w7_shadow import PlanShadowLedger
 import rclpy
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
@@ -85,6 +86,8 @@ class AdvisoryFleet(Node):
             id TEXT PRIMARY KEY, body TEXT NOT NULL, accepted INTEGER NOT NULL, reason TEXT NOT NULL)''')
         self.db.execute('''CREATE TABLE IF NOT EXISTS mode_transitions (
             session TEXT NOT NULL, started_ns INTEGER NOT NULL, request_id TEXT, mode INTEGER NOT NULL)''')
+        # W7 shadow 결과는 운영 hold·retry 예산과 분리해 같은 SQLite에 기록한다.
+        self.shadow = PlanShadowLedger(self.db)
         self.db.commit()
         self.session = uuid4().hex
         self.generation = time.time_ns()
@@ -535,6 +538,19 @@ class AdvisoryFleet(Node):
                                     task_ids=list(plan.task_ids), explanation=plan.explanation,
                                     steps=[message_to_ordereddict(step) for step in plan.steps]), context)
             except (ValueError, ValidationError):
+                reason = 'EVIDENCE_MISMATCH'
+        # 중앙 계획은 기존 계약 검증 결과만 shadow에 기록하고 실제 실행 경로에는 전달하지 않는다.
+        if plan.plan_revision > 0:
+            shadow_body = json.dumps(message_to_ordereddict(plan), sort_keys=True)
+            shadow_context = f'snapshot:{plan.snapshot_id}:generation:{self.generation}'
+            try:
+                shadow_result = self.shadow.record(
+                    AGENT, plan.plan_id, plan.plan_revision, shadow_body,
+                    shadow_context, reason == 'MODE_RECORD_ONLY', reason)
+                # 오래된 문맥의 중복 계획은 기록만 하고 현재 수신 세대에서 거절한다.
+                if shadow_result.reason == 'STALE_CONTEXT':
+                    reason = 'STALE_SNAPSHOT'
+            except ValueError:
                 reason = 'EVIDENCE_MISMATCH'
         if reason == 'MODE_RECORD_ONLY' and self.agent_mode == OperationMode.ASSISTED:
             decision, reason = AgentDecision.ACCEPTED, 'OK'
