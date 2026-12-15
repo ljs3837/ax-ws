@@ -19,6 +19,9 @@ PARAMETER_SERVICES = (
     'set_parameters', 'set_parameters_atomically', 'get_type_description',
 )
 
+# Fast DDS 보안 discovery를 생성하려면 모든 enclave profile에 이 내부 topic 권한이 필요하다.
+ROS_DISCOVERY_INFO = '/ros_discovery_info'
+
 
 def _permissions(profile, element, attribute, item, names):
     area = ET.SubElement(profile, element, {attribute: 'ALLOW'})
@@ -36,9 +39,9 @@ def make_policy(robots, include_plant=False):
         profiles = ET.SubElement(enclave, 'profiles')
         profile = ET.SubElement(profiles, 'profile', ns='/', node=node)
         _permissions(profile, 'topics', 'publish', 'topic',
-                     [*publishes, '/rosout', '/parameter_events'])
+                     [*publishes, '/rosout', '/parameter_events', ROS_DISCOVERY_INFO])
         _permissions(profile, 'topics', 'subscribe', 'topic',
-                     [*subscribes, '/clock', '/parameter_events'])
+                     [*subscribes, '/clock', '/parameter_events', ROS_DISCOVERY_INFO])
         _permissions(profile, 'services', 'reply', 'service',
                      [*(f'/{node}/{service}' for service in PARAMETER_SERVICES), *replies])
         if requests:
@@ -75,9 +78,10 @@ def make_policy(robots, include_plant=False):
         shared_topics = ['/clock', '/tf', '/tf_static', '/map', '/map_updates', '/map_server/*',
                          '/diagnostics', '/rosout', '/parameter_events']
         _permissions(profile, 'topics', 'publish', 'topic', robot_topics + dev_topics + shared_topics
-                     + [SPARE_REQUEST])
+                     + [SPARE_REQUEST, ROS_DISCOVERY_INFO])
         _permissions(profile, 'topics', 'subscribe', 'topic', robot_topics + dev_topics + shared_topics
-                     + ['/ax/fleet/tasks', snapshot, plan, *shared, *proposals, SPARE_DECISION])
+                     + ['/ax/fleet/tasks', snapshot, plan, *shared, *proposals, SPARE_DECISION,
+                        ROS_DISCOVERY_INFO])
         services = robot_topics + ['/ax/dev/d2/*', '/ax/fleet/corridor/*', '/map_server/*',
                                   '/corridor_manager/*', '/d4_assignment_checks/*']
         for direction in ('request', 'reply'):
