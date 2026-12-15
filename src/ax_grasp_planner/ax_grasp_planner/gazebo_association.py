@@ -1,4 +1,8 @@
-"""Match a C2 surface to one registered upright box in an isolated Gazebo world."""
+"""격리 Gazebo world의 등록 상자와 C2 표면 관측을 대응시킨다.
+
+simulation_only와 map revision을 먼저 확인하고, 일치하는 pose 표본만 C3
+후보 계산에 제공한다. Gazebo 정답 pose를 운영 인식 근거로 직접 사용하지 않는다.
+"""
 
 from collections import deque
 import math
@@ -12,6 +16,8 @@ import yaml
 
 
 class GazeboAssociation:
+    """C2 관측에 대응하는 단 하나의 Gazebo 상자와 검증된 경로를 찾는다."""
+
     def __init__(self, node, boxes_file, map_info_file):
         from gz.msgs10.pose_v_pb2 import Pose_V
         from gz.transport13 import Node as GazeboNode
@@ -72,12 +78,15 @@ class GazeboAssociation:
             raise RuntimeError('Could not subscribe to Gazebo box poses')
 
     def close(self):
+        """Gazebo pose 구독을 해제한다."""
         self.transport.unsubscribe(self.topic)
 
     def receive_inventory(self, message):
+        """D2 개발 재고 표본을 수신 시각과 함께 보관한다."""
         self.inventory = (message, monotonic())
 
     def receive_poses(self, message):
+        """등록된 상자의 pose만 저장하고 시간이 뒤로 가면 표본을 폐기한다."""
         stamp = message.header.stamp.sec * 10**9 + message.header.stamp.nsec
         poses = {}
         for pose in message.pose:
@@ -91,6 +100,7 @@ class GazeboAssociation:
             self.samples.append((stamp, monotonic(), poses))
 
     def match(self, message):
+        """유효한 C2 관측과 재고·pose 근거가 일치하는 상자를 반환한다."""
         if (
             not message.meta.valid
             or message.status != 'VALID'

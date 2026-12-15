@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Report A4 control observations in a separate diagnostic process."""
+"""A4 제어 관측을 별도 진단 프로세스에서 기록하고 표시한다.
+
+운영 구동 허가를 바꾸지 않고 A4 ActuationState의 신선도와 이상 점수만
+진단 Topic과 선택적 기록 파일로 내보내는 시험·관측용 노드다.
+"""
 
 import json
 import math
@@ -22,7 +26,10 @@ SCHEMA = 'a4-isolation-forest-v1'
 
 
 class ControlDiagnostics(Node):
+    """A4 안전 게이트의 구동 상태를 읽기 전용 진단으로 변환한다."""
+
     def __init__(self):
+        """A4 ActuationState 구독과 진단·기록 출력을 준비한다."""
         super().__init__('a4_control_diagnostics')
         self.robot_id = self.declare_parameter('robot_id', 'robot_1').value
         model_file = self.declare_parameter('model_file', '').value
@@ -46,6 +53,7 @@ class ControlDiagnostics(Node):
         self.create_timer(.5, self.publish_diagnostics, clock=self.steady)
 
     def receive(self, message):
+        """A4 상태를 검증하고 최신 유효 표본으로 저장한다."""
         verdict = validate_actuation_observation(message, self.robot_id)
         meta = message.meta
         stamp = meta.header.stamp.sec * 10**9 + meta.header.stamp.nanosec
@@ -66,6 +74,7 @@ class ControlDiagnostics(Node):
         self.last = stamp, monotonic(), message
 
     def publish_diagnostics(self):
+        """최근 표본의 신선도·이상 점수를 진단 메시지로 발행한다."""
         now = self.get_clock().now()
         report = DiagnosticArray()
         report.header.stamp = now.to_msg()
@@ -89,6 +98,7 @@ class ControlDiagnostics(Node):
         self.publisher.publish(report)
 
     def record_measurement(self, stamp, message, inputs):
+        """중복·용량 초과를 막으면서 진단용 JSONL 표본을 기록한다."""
         if self.record is None or stamp <= self.last_record_stamp:
             return
         row = {'robot_id': self.robot_id, 'stamp_ns': stamp, 'session': message.meta.source_session_id,
@@ -111,12 +121,14 @@ class ControlDiagnostics(Node):
         self.last_record_stamp = stamp
 
     def destroy_node(self):
+        """진단 기록 파일을 닫은 뒤 ROS 노드를 종료한다."""
         if self.record is not None:
             self.record.close()
         return super().destroy_node()
 
 
 def main():
+    """A4 진단 노드를 시작하고 종료 시 기록 자원을 정리한다."""
     rclpy.init()
     node = None
     try:

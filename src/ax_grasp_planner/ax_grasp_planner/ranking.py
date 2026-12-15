@@ -1,4 +1,8 @@
-"""Optional XGBoost ranking for candidates which already passed C3 checks."""
+"""C3 규칙 검사를 통과한 후보의 선택 보조 점수를 계산한다.
+
+채택된 feature·XGBoost 버전·실측 출처가 맞는 모델만 읽고, 이 점수는 후보
+안전·도달·충돌 판정을 대체하지 않는다.
+"""
 
 import json
 import math
@@ -18,6 +22,7 @@ FEATURES = (
 
 
 def feature_vector(surface, candidate):
+    """표면과 후보를 채택된 C3 feature 순서의 숫자 벡터로 변환한다."""
     return (
         surface.width_m,
         surface.depth_m,
@@ -32,6 +37,8 @@ def feature_vector(surface, candidate):
 
 
 class CandidateRanker:
+    """검증된 C3 ranking artifact로 후보별 성공 확률을 계산한다."""
+
     def __init__(self, directory):
         import numpy as np
         from xgboost import XGBClassifier, __version__
@@ -56,6 +63,7 @@ class CandidateRanker:
         self.as_array = np.asarray
 
     def __call__(self, surface, candidates):
+        """후보 feature를 평가해 확률 목록을 반환하거나 무효 입력을 거부한다."""
         vectors = [feature_vector(surface, candidate) for candidate in candidates]
         if any(not all(math.isfinite(value) for value in row) for row in vectors):
             return None

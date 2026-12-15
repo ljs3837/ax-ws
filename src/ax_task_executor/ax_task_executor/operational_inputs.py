@@ -65,10 +65,12 @@ class OperationalInputs:
             self._receive('stop', message, 300_000_000, 2)
 
     def on_load(self, message):
+        """현재 로봇의 LoadState만 신선도 검증 저장소에 반영한다."""
         if message.robot_id == self.robot_id:
             self._receive('load', message, 500_000_000, 1)
 
     def load_state_after(self, object_id, steady, ros_ns):
+        """지정 시각 이후의 유효한 적재 상태를 반환하고 불확실하면 UNKNOWN을 반환한다."""
         with self.lock:
             value = self.values.get('load')
             if value is None:
@@ -89,16 +91,19 @@ class OperationalInputs:
             return message.state
 
     def on_hold(self, message):
+        """C4 조작 서버가 보낸 현재 로봇의 ToolHoldState만 저장한다."""
         if (message.robot_id == self.robot_id
                 and message.meta.source_id == 'c4_manipulate_object_server'):
             self._receive('hold', message, 500_000_000, 1)
 
     def hold_revision(self):
+        """마지막으로 수락한 hold 세션·revision을 반환한다."""
         with self.lock:
             value = self.order.get('hold')
             return None if value is None else value[:2]
 
     def confirms_hold(self, object_id, state, after_ns, after_wall, previous):
+        """새로운 비모의 hold 증적이 object·상태·시간 조건을 만족하는지 확인한다."""
         with self.lock:
             value = self.values.get('hold')
             if value is None:
@@ -166,6 +171,7 @@ class OperationalInputs:
                     and not task.hold_ids and not task.deferred)
 
     def is_transporter(self, request):
+        """현재 요청의 작업에서 이 로봇이 운송 역할인지 확인한다."""
         with self.lock:
             if not self.matches(request):
                 return False

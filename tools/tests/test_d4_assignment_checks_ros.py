@@ -1,4 +1,8 @@
-"""A3 assignment responses require both the persisted assignment and a fresh D2 snapshot."""
+"""D4 배정 확인 응답이 저장 원장과 신선한 D2 snapshot을 함께 요구하는지 검증한다.
+
+오래된 snapshot, 세대 불일치, 중복 배정은 실행 권한으로 이어지지 않아야
+하며, 시험은 읽기 전용 확인 응답과 차단 이유를 기준으로 통과를 판정한다.
+"""
 
 import json
 from pathlib import Path

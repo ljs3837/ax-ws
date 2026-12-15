@@ -30,6 +30,7 @@ class AssignmentChecker:
 
     def __init__(self, d_session_id: str, task_ttl_s: float = 3.0,
                  validity_s: float = 2.0):
+        """D4 세션과 snapshot·응답 유효 시간을 저장하는 배정 검사기를 만든다."""
         self.d_session_id = d_session_id
         self.task_ttl_s = float(task_ttl_s)
         self.validity_s = float(validity_s)
@@ -37,6 +38,7 @@ class AssignmentChecker:
         self.snapshot = TaskSnapshot()
 
     def update(self, message: GroupTaskList, received_boottime_s: float) -> None:
+        """D2 GroupTaskList와 수신 monotonic 시각을 저장해 배정 확인에 사용한다."""
         # D2 메시지의 상태와 수신 단조시각을 같이 저장해 sim time 회귀와
         # 프로세스 침묵을 각각 검증할 수 있게 합니다.
         self.snapshot = TaskSnapshot(message, received_boottime_s)
@@ -44,6 +46,7 @@ class AssignmentChecker:
     def _response(self, request, *, valid: bool, task_state: str = "",
                   reason_code: str = "", validity_s: float = 0.0,
                   generation: int = 0) -> AssignmentCheckResponse:
+        """A3 요청에 대한 D4 응답을 sequence·세대 정보와 함께 만든다."""
         self.sequence += 1
         response = AssignmentCheckResponse()
         response.request_id = request.request_id
@@ -59,6 +62,7 @@ class AssignmentChecker:
 
     def check(self, request: AssignmentCheckRequest,
               now_boottime_s: float) -> AssignmentCheckResponse:
+        """요청 형식·snapshot 신선도·배정 세대·작업 상태를 순서대로 검증한다."""
         # 식별자와 세대가 없으면 어떤 배정도 승인하지 않습니다.
         if not request.request_id or not request.a_session_id:
             return self._response(request, valid=False, reason_code="REQUEST_INVALID")
@@ -108,9 +112,12 @@ class AssignmentChecker:
 
 
 class AssignmentPublisher(Node):
+    """D2 상태를 로봇별 A3 배정 확인 응답으로 중계하는 ROS 노드."""
     """D2 GroupTaskList를 받아 A3 robot별 assignment-check 응답을 발행합니다."""
 
     def __init__(self):
+        """D2 작업 상태를 구독하고 로봇별 A3 확인 요청·응답 ROS 연결을 만든다."""
+        """D2 작업 Topic과 로봇별 A3 요청·응답 Topic을 연결한다."""
         super().__init__(
             "d4_assignment_publisher",
             parameter_overrides=[Parameter(name="use_sim_time", value=True)],
@@ -142,11 +149,13 @@ class AssignmentPublisher(Node):
                 event_qos))
 
     def on_tasks(self, message: GroupTaskList) -> None:
+        """D2 작업 목록을 모든 로봇별 AssignmentChecker에 동일하게 전달한다."""
         received_s = boottime_seconds()
         for checker in self.checkers.values():
             checker.update(message, received_s)
 
     def on_request(self, request: AssignmentCheckRequest, robot_id: str) -> None:
+        """요청 대상 로봇을 확인한 뒤 해당 checker의 응답을 발행한다."""
         checker = self.checkers.get(robot_id)
         if checker is None or request.robot_id != robot_id:
             return
@@ -155,6 +164,7 @@ class AssignmentPublisher(Node):
 
 
 def main(args=None):
+    """D4 assignment publisher를 실행하고 종료 시 ROS 노드를 정리한다."""
     rclpy.init(args=args)
     node = AssignmentPublisher()
     try:

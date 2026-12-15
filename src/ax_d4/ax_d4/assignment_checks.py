@@ -1,4 +1,8 @@
-"""Respond to A3 assignment checks from a fresh D2 snapshot and its read-only ledger."""
+"""신선한 D2 snapshot과 읽기 전용 원장을 함께 확인해 A3 배정 요청에 응답한다.
+
+snapshot·원장·배정 세대가 하나라도 어긋나면 유효하지 않다고 답해 오래된
+배정이 실제 실행 권한으로 재사용되지 않도록 한다.
+"""
 
 from contextlib import closing
 import json
@@ -16,7 +20,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 
 
 def match_assignment(rows, snapshot, request, mode):
-    """Require exactly one active robot assignment and the same revision in both sources."""
+    """두 입력에 동일한 활성 배정이 정확히 하나 있는지 확인한다."""
     if not request.assignment_id or request.assignment_generation <= 0:
         return None
     candidates = []
@@ -49,7 +53,10 @@ def match_assignment(rows, snapshot, request, mode):
 
 
 class AssignmentChecks(Node):
+    """D2 상태를 읽고 로봇별 A3 assignment check 응답을 발행한다."""
+
     def __init__(self):
+        """D2 snapshot과 읽기 전용 원장을 열고 A3 확인 Topic을 준비한다."""
         super().__init__('d4_assignment_checks')
         path = self.declare_parameter('d2_store_path', '').value
         topic = self.declare_parameter('fleet_tasks_topic', '/ax/fleet/tasks').value
@@ -86,10 +93,12 @@ class AssignmentChecks(Node):
 
     @staticmethod
     def stamp_ns(meta):
+        """ROS Time 메타데이터를 나노초 정수로 변환한다."""
         stamp = meta.header.stamp
         return stamp.sec * 1_000_000_000 + stamp.nanosec
 
     def observe(self, message):
+        """출처·revision·stamp가 앞으로 진행하는 D2 snapshot만 현재 상태로 채택한다."""
         meta = message.meta
         if meta.source_id != self.source_id:
             return
@@ -110,6 +119,7 @@ class AssignmentChecks(Node):
         self.snapshot = (message, clock_gettime(CLOCK_BOOTTIME))
 
     def current_assignment(self, request):
+        """신선한 snapshot과 읽기 전용 원장에서 요청 배정을 조회한다."""
         if self.snapshot is None:
             return None
         snapshot, received = self.snapshot
@@ -126,6 +136,7 @@ class AssignmentChecks(Node):
             return None
 
     def respond(self, robot, request):
+        """요청 로봇을 확인한 뒤 유효/만료 판정과 이유를 응답 Topic에 보낸다."""
         if not request.request_id or not request.a_session_id or request.robot_id != robot:
             return
         assignment = self.current_assignment(request)
@@ -142,6 +153,7 @@ class AssignmentChecks(Node):
 
 
 def main():
+    """D4 assignment check 노드를 실행하고 종료 시 ROS 자원을 정리한다."""
     rclpy.init()
     node = None
     try:

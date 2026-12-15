@@ -1,4 +1,4 @@
-"""E3 inference adapter package."""
+"""E3 추론·인증 어댑터의 공개 API를 제공한다."""
 
 from .adapter import (
     AdapterError,

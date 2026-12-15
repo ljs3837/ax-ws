@@ -1,4 +1,8 @@
-"""Authorize a command-free replacement in the isolated Gazebo team."""
+"""격리 Gazebo 팀에서 명령 없는 예비 로봇 교체를 권한 부여한다.
+
+정지·안전·재고·통로·원장 조건을 모두 확인하고 교체 execution root만
+발행한다. 실제 구동 명령을 직접 만들거나 안전 정지를 해제하지 않는다.
+"""
 
 from contextlib import closing
 import json
@@ -19,6 +23,8 @@ CAPABILITY = {'MANIPULATOR': 'SUCTION_PICK', 'TRANSPORTER': 'CARRY'}
 
 
 class DevelopmentSpareAuthority:
+    """D4 개발용 예비 교체 요청을 원장과 현재 snapshot으로 제한한다."""
+
     def __init__(self, node):
         self.node = node
         self.db = node.db
@@ -30,6 +36,7 @@ class DevelopmentSpareAuthority:
         node.create_subscription(String, ROOT + '/request', self.authorize, 10)
 
     def authorize(self, message):
+        """요청 형식·중복·안전 조건을 검증한 뒤 허용된 결과만 발행한다."""
         if len(message.data) > 4096:
             return
         fields = {'version', 'task_id', 'task_revision', 'ledger_revision', 'role', 'previous', 'replacement',
@@ -75,6 +82,7 @@ class DevelopmentSpareAuthority:
         self.publisher.publish(String(data=decision))
 
     def admissible_root(self, request):
+        """교체 전 작업·정지·재고·통로·예비 로봇 조건을 모두 확인한다."""
         node = self.node
         if node.current is None or time.monotonic() - node.current_at >= 1.5:
             return False

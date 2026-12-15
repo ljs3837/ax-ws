@@ -1,3 +1,9 @@
+"""A3 작업 실행 경계를 확인하기 위한 모의 Action 서버.
+
+실제 팔·주행·센서를 구동하지 않고 CONFIRM_LOAD의 수락·취소·재시작·원장
+재사용 경로만 시험한다. 따라서 이 파일의 상태 메시지는 운영 근거가 아니다.
+"""
+
 from copy import deepcopy
 import json
 import math
@@ -65,6 +71,8 @@ def default_execution_db(robot_id):
 
 
 class MockExecutor(Node):
+    """실행 원장과 모의 적재 확인 Action을 제공하는 시험용 노드."""
+
     # 로봇 ID·원장·상태 Topic·Action 서버를 준비한다
     # local_task_executor는 노드 이름·콜백 그룹·공유 상태를 넘겨 같은 로직을 한 프로세스에서 쓴다.
     def __init__(self, node_name='a3_mock_executor', action_group=None, status_group=None,

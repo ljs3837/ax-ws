@@ -35,7 +35,15 @@ ARM_ROBOTS = {'robot_1', 'robot_3'}
 
 
 class AdvisoryFleet(Node):
+    """개발 fleet 입력을 snapshot으로 만들고 Agent 제안을 D4에서 판정하는 ROS 노드."""
+
     def __init__(self):
+        """D4 개발용 fleet snapshot·Agent 제안·계획 ROS 연결을 구성한다.
+
+        입력은 D2/D3/B3/B4/C3 상태 Topic과 중앙 Agent 메시지이고, 출력은
+        FleetSnapshot·AgentDecision·shadow 원장이다. 개발용 namespace와 인증
+        조건을 확인해 운영 경로와 분리한다.
+        """
         super().__init__('d4_team_advisory')
         self.robots = self.declare_parameter('robot_ids', ['robot_1', 'robot_2']).value
         task_topic = self.declare_parameter('tasks_topic', '/ax/dev/team_sim/fleet_tasks').value
@@ -143,9 +151,12 @@ class AdvisoryFleet(Node):
         self.create_timer(1., self.publish, clock=self.steady)
 
     def watch(self, key, msg_type, topic):
+        """지정 Topic을 구독하고 수신 표본을 공통 입력 저장소에 보관한다."""
         self.create_subscription(msg_type, topic, lambda msg: self.receive(key, msg), STATE)
 
     def set_mode(self, request, response):
+        """운영 모드 변경 요청을 멱등 기록하고 허용된 모드만 적용한다."""
+        # 요청 ID·사유의 형식과 길이를 먼저 제한해 원장 키와 로그가 오염되지 않게 한다.
         if not request.request_id or len(request.request_id) > 128 or len(request.reason) > 512:
             response.reason_code = 'SCHEMA_INVALID'
             return response
@@ -158,6 +169,7 @@ class AdvisoryFleet(Node):
             else:
                 response.reason_code = 'DUPLICATE_REQUEST'
             return response
+        # 노드 시작 시 인증·sim 조건으로 확정된 모드만 변경 대상으로 허용한다.
         allowed = request.mode in self.allowed_modes
         reason = 'OK' if allowed else 'PERMISSION_DENIED'
         changed = allowed and request.mode != self.agent_mode
@@ -175,6 +187,7 @@ class AdvisoryFleet(Node):
         return response
 
     def query_budget(self, request, response):
+        """D4 예산 원장에서 요청 작업의 읽기 전용 사용량과 grant를 조회한다."""
         if (not request.request_id or not (request.task_id or request.recovery_context_id)
                 or any(len(value) > 128 for value in (request.request_id, request.task_id,
                                                        request.recovery_context_id))):
@@ -195,9 +208,11 @@ class AdvisoryFleet(Node):
         return response
 
     def on_reasoning(self, message):
+        """중앙 Agent의 추론 상태를 발신자·세대·시간 검증 후 기록한다."""
         meta = message.meta
         stamp = meta.header.stamp.sec * 10**9 + meta.header.stamp.nanosec
         latency = message.last_latency_s
+        # 발신자·schema·revision·시간이 하나라도 틀리면 Agent 상태를 원장에 기록하지 않는다.
         if (message.sender_agent_id != AGENT or meta.source_id != AGENT or not meta.source_session_id
                 or not meta.valid or meta.schema_version != 1 or meta.revision <= 0
                 or message.state > AgentReasoningState.FALLBACK or len(message.model_id) > 256
@@ -217,13 +232,16 @@ class AdvisoryFleet(Node):
         self.reasoning_previous[session] = meta.revision, status
 
     def receive(self, key, message):
+        """ROS 입력 표본을 세션·revision 순서로 확인해 최신 값만 보관한다."""
         previous = self.inputs.get(key)
+        # 같은 세션의 과거 revision은 현재 입력을 되돌릴 수 없으므로 폐기한다.
         if previous and previous[0].meta.source_session_id == message.meta.source_session_id:
             if message.meta.revision < previous[0].meta.revision:
                 return
         self.inputs[key] = (message, time.monotonic())
 
     def latest(self, key, now_ns, ttl=3., schema=1):
+        """입력 표본이 유효하고 schema·revision·수신 TTL을 만족하는지 확인한다."""
         row = self.inputs.get(key)
         if row:
             message, received = row
@@ -236,6 +254,7 @@ class AdvisoryFleet(Node):
         return None
 
     def get_id(self, snapshot, selected):
+        """동일 snapshot의 입력 출처 digest를 이용해 안정적인 snapshot ID를 반환한다."""
         # A health heartbeat can replace evidence without changing the fleet plan context.
         sources = [(value.meta.source_id, value.meta.source_session_id) for value in selected]
         robots = [(row.robot_id, row.role, row.availability, row.assignment_id, row.assignment_generation,
@@ -258,6 +277,7 @@ class AdvisoryFleet(Node):
         return identifier
 
     def publish(self):
+        """D2/D3/B3/B4/C3 최신 입력을 모아 fleet snapshot과 Agent 수신 상태를 발행한다."""
         now = self.get_clock().now()
         if now.nanoseconds <= 0:
             return
@@ -366,6 +386,7 @@ class AdvisoryFleet(Node):
             for agent in (AGENT, *('agent_' + robot for robot in self.robots))]))
 
     def task_rows(self):
+        """개발용 D2 읽기 전용 원장에서 작업 상태 행을 조회한다."""
         if not self.task_db:
             return []
         from contextlib import closing
@@ -376,6 +397,7 @@ class AdvisoryFleet(Node):
             return []
 
     def assignments(self, rows=None):
+        """작업 행에서 팀 배정 정보를 추출해 로봇별 판정에 사용할 목록을 만든다."""
         rows = self.task_rows() if rows is None else rows
         found = {}
         for state in rows:
@@ -387,6 +409,7 @@ class AdvisoryFleet(Node):
         return found
 
     def recovery_failures(self, rows):
+        """실패한 작업 중 복구 판단에 필요한 live 실행 증적만 추출한다."""
         failures = []
         for state in rows:
             spec, assignment = state['spec'], state.get('assignment')
@@ -414,6 +437,8 @@ class AdvisoryFleet(Node):
         return failures[-32:]
 
     def on_proposal(self, robot, proposal):
+        """로봇 Agent 제안을 범위·세대·snapshot·증적으로 검증하고 결정한다."""
+        # 로봇별 발신자·proposal ID·schema·mode·세대·snapshot을 순서대로 확인한다.
         if (proposal.sender_agent_id != 'agent_' + robot or not proposal.proposal_id
                 or not proposal.agent_session_id):
             return
@@ -482,6 +507,7 @@ class AdvisoryFleet(Node):
                                               decision=decision, reason_code=reason))
 
     def transport_evidence_matches(self, summary, evidence):
+        """운송 로봇의 적재·안전·위치 증적이 동일한 최신 상태인지 확인한다."""
         if (summary.role != 'TRANSPORTER' or not summary.load_applicable
                 or summary.load_state not in (LoadState.EMPTY, LoadState.STOWED)
                 or summary.localization_state != LocalizationHealth.OK):
@@ -492,14 +518,17 @@ class AdvisoryFleet(Node):
                                        for meta in sources])
 
     def meta_fresh(self, meta):
+        """메시지 메타데이터가 유효하고 schema·revision·stamp·TTL을 만족하는지 확인한다."""
         stamp = meta.header.stamp.sec * 10**9 + meta.header.stamp.nanosec
         return (meta.valid and meta.schema_version == 1 and meta.revision > 0 and stamp > 0
                 and 0 <= self.get_clock().now().nanoseconds - stamp < 1_000_000_000)
 
     def candidate_fresh(self, item):
+        """C3 후보 메시지의 메타데이터가 현재 검증 창 안에 있는지 확인한다."""
         return self.meta_fresh(item.meta)
 
     def current_normal_snapshot(self, snapshot_id):
+        """요청 ID와 일치하는 최신 정상 fleet snapshot이 있는지 확인한다."""
         snapshot = self.current
         return (snapshot is not None and snapshot.snapshot_id == snapshot_id
                 and snapshot.mode.system_state == OperationMode.SYSTEM_NORMAL
@@ -507,7 +536,13 @@ class AdvisoryFleet(Node):
                 and self.candidate_fresh(snapshot))
 
     def on_plan(self, plan):
+        """중앙 AgentPlan을 인증·범위·snapshot·계약 검증 후 D4 shadow에 기록한다.
+
+        정상 계획은 기록 전용으로 저장하고, 검증 실패나 stale 세대는
+        AgentDecision 거부로 남긴다. 이 callback은 물리 실행 명령을 직접 호출하지 않는다.
+        """
         snapshot = self.current
+        # 중앙 발신자와 계획 식별자를 확인한 뒤에만 D4 계약 검증을 수행한다.
         if plan.sender_agent_id != AGENT or not plan.plan_id or not plan.agent_session_id:
             return
         reason = 'MODE_RECORD_ONLY'
@@ -540,6 +575,7 @@ class AdvisoryFleet(Node):
             except (ValueError, ValidationError):
                 reason = 'EVIDENCE_MISMATCH'
         # 중앙 계획은 기존 계약 검증 결과만 shadow에 기록하고 실제 실행 경로에는 전달하지 않는다.
+        # shadow ledger는 검증 결과를 기록하지만 물리 실행 권한을 만들지 않는다.
         if plan.plan_revision > 0:
             shadow_body = json.dumps(message_to_ordereddict(plan), sort_keys=True)
             shadow_context = f'snapshot:{plan.snapshot_id}:generation:{self.generation}'
@@ -572,6 +608,7 @@ class AdvisoryFleet(Node):
 
 
 def main():
+    """D4 개발 advisory 노드를 시작하고 종료 시 ROS 자원을 정리한다."""
     rclpy.init()
     node = None
     try:

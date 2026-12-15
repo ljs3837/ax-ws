@@ -1,4 +1,8 @@
-"""Project the live D3 FIFO into explicit Gazebo wait relations for D4 review."""
+"""D3 FIFO와 corridor snapshot을 D4 검토용 대기 관계로 투영한다.
+
+개발 Gazebo 경로 전용 읽기 어댑터이며, 불일치·DB 오류에서는 빈 관계를
+기록해 교착 해소나 운영 권한을 임의로 만들지 않는다.
+"""
 
 from collections import defaultdict
 from contextlib import closing
@@ -12,12 +16,15 @@ from .w6_deadlock import DeadlockLedger
 
 
 class DevelopmentWaits:
+    """D3 원장과 snapshot이 일치할 때만 대기 그래프를 갱신한다."""
+
     def __init__(self, corridor_store, destination, robots):
         self.source = Path(corridor_store).resolve().as_uri() + '?mode=ro'
         self.ledger = DeadlockLedger(destination)
         self.robots = set(robots)
 
     def sync(self, corridor_snapshot):
+        """현재 대기 관계를 복원하고 D4 deadlock ledger에 교체 저장한다."""
         now = time.clock_gettime(time.CLOCK_BOOTTIME)
         if corridor_snapshot is None:
             self.ledger.replace_snapshot({}, now)

@@ -20,6 +20,7 @@ class AdapterError(ValueError):
 
 
 class AgentReasoningState(IntEnum):
+    """E3 Agent 추론의 비활성·진행·수락·거부·fallback 상태를 나타낸다."""
     DISABLED = 0
     IDLE = 1
     REASONING = 2
@@ -30,6 +31,7 @@ class AgentReasoningState(IntEnum):
 
 
 class AgentAction(StrEnum):
+    """E3가 D4에 전달할 수 있는 제안 동작의 제한된 목록이다."""
     NO_ACTION = "NO_ACTION"
     ASSIGN_TASK = "ASSIGN_TASK"
     DEFER_TASK = "DEFER_TASK"
@@ -53,6 +55,12 @@ class TrustedIdentity:
     authenticated: bool = False
 
     def validate(self) -> None:
+        """발신자 ID·세션·세대·schema·인증 상태를 검증한다.
+
+        입력값이 하나라도 맞지 않으면 E3 어댑터가 제안이나 계획을 만들지
+        않도록 예외를 발생시킨다. 이는 인증되지 않은 Agent 출력의 전파를 막는다.
+        """
+        # 허용된 Agent 이름만 D4 검증 경로에 들어오도록 제한한다.
         if not re.fullmatch(r"agent_[a-z0-9_]+|agent_central", self.sender_agent_id):
             raise AdapterError("invalid sender_agent_id")
         if not re.fullmatch(r"[a-zA-Z0-9_.:-]+", self.agent_session_id):
@@ -61,6 +69,7 @@ class TrustedIdentity:
             raise AdapterError("invalid agent_receive_generation")
         if self.schema_version != 1:
             raise AdapterError("unsupported schema_version")
+        # SROS2 또는 상위 인증 결과가 없으면 fail-closed로 종료한다.
         if not self.authenticated:
             raise AdapterError("authentication is not verified")
 
@@ -73,6 +82,7 @@ class AgentAdapter:
     _PROPOSAL_ACTIONS = {item.value for item in AgentAction}
 
     def __init__(self, identity: TrustedIdentity, *, clock: Callable[[], float] | None = None) -> None:
+        """검증된 발신자 정보를 보관하고 추론 상태를 IDLE로 시작한다."""
         identity.validate()
         self.identity = identity
         self._clock = clock
@@ -96,6 +106,7 @@ class AgentAdapter:
 
     @staticmethod
     def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        """JSON 객체의 중복 키를 거부해 마지막 값으로 덮어쓰는 입력을 막는다."""
         value: dict[str, Any] = {}
         for key, item in pairs:
             if key in value:
@@ -105,18 +116,21 @@ class AgentAdapter:
 
     @classmethod
     def _require_id(cls, value: Any, field: str) -> str:
+        """식별자가 문자열이며 허용된 문자 집합인지 확인하고 반환한다."""
         if not isinstance(value, str) or not cls._ID.fullmatch(value):
             raise AdapterError(f"invalid {field}")
         return value
 
     @classmethod
     def _require_uuid_id(cls, value: Any, field: str) -> str:
+        """일반 식별자 뒤에 UUIDv4가 붙은 형식인지 확인한다."""
         text = cls._require_id(value, field)
         if not cls._UUID_ID.fullmatch(text):
             raise AdapterError(f"{field} must end with UUIDv4")
         return text
 
     def _metadata(self, snapshot_id: int) -> dict[str, Any]:
+        """D4가 발신자·세대·schema와 대조할 메타데이터를 구성한다."""
         return {
             "sender_agent_id": self.identity.sender_agent_id,
             "agent_session_id": self.identity.agent_session_id,
@@ -127,19 +141,23 @@ class AgentAdapter:
 
     @staticmethod
     def _snapshot(value: Any) -> int:
+        """snapshot ID가 양의 정수인지 확인해 오래된 입력 판정을 준비한다."""
         if type(value) is not int or value <= 0:
             raise AdapterError("invalid snapshot_id")
         return value
 
     def begin_reasoning(self) -> int:
+        """추론 시작 상태를 기록하고 AgentReasoningState 값을 반환한다."""
         self.state = AgentReasoningState.REASONING
         return int(self.state)
 
     def reject(self) -> int:
+        """현재 Agent 출력을 거부 상태로 바꾸고 상태 값을 반환한다."""
         self.state = AgentReasoningState.REJECTED
         return int(self.state)
 
     def fallback(self) -> int:
+        """검증 실패 시 규칙 기반 대체 경로 상태를 기록하고 반환한다."""
         self.state = AgentReasoningState.FALLBACK
         return int(self.state)
 
@@ -147,6 +165,7 @@ class AgentAdapter:
         """제안 메시지를 생성한다. 반환값은 D4 수신 검증 전의 데이터일 뿐이다."""
         data = self.parse_json(output)
         snapshot_id = self._snapshot(context.get("snapshot_id"))
+        # Agent가 본 snapshot과 현재 D4 입력이 다르면 오래된 제안을 전달하지 않는다.
         if data.get("snapshot_id") != snapshot_id:
             self.reject()
             raise AdapterError("stale snapshot_id")
@@ -160,6 +179,7 @@ class AgentAdapter:
         if target_robot_id is not None:
             target_robot_id = self._require_id(target_robot_id, "target_robot_id")
             allowed = set(context.get("allowed_robot_ids", ()))
+            # 대상 로봇이 이번 입력 범위 밖이면 Agent가 임의 대상을 선택한 것으로 보고 거부한다.
             if allowed and target_robot_id not in allowed:
                 self.reject()
                 raise AdapterError("target robot is out of scope")
@@ -184,11 +204,13 @@ class AgentAdapter:
 
     def build_plan(self, output: str | Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:
         """E1 draft를 검증한 뒤 AgentPlan 필드를 추가한다."""
+        # 전체 AgentPlan은 중앙 Agent만 발행할 수 있으며 로봇 Agent는 제안만 보낸다.
         if self.identity.sender_agent_id != "agent_central":
             self.reject()
             raise AdapterError("only agent_central may publish AgentPlan")
         data = self.parse_json(output)
         snapshot_id = self._snapshot(context.get("snapshot_id"))
+        # 계획의 근거 snapshot이 현재 snapshot과 다르면 stale 계획으로 거부한다.
         if data.get("snapshot_id") != snapshot_id:
             self.reject()
             raise AdapterError("stale snapshot_id")

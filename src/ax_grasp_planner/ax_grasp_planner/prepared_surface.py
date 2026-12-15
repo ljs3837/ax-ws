@@ -1,4 +1,8 @@
-"""Load Gazebo-only target association and path checks for an exact C2 observation."""
+"""정확히 일치하는 C2 관측에 대해 Gazebo 근거와 경로 검사를 준비한다.
+
+저장된 simulation-only 증적을 읽고 C3가 사용할 수 있는 도달·충돌 검사로
+변환한다. 증적이 없거나 출처·revision이 다르면 후보를 만들지 않는다.
+"""
 
 from dataclasses import fields
 import json
@@ -10,6 +14,8 @@ from .planner import Constraints
 
 
 class PreparedSurface:
+    """C2 관측과 저장된 C3 경로 증적을 안전하게 연결하는 어댑터."""
+
     def __init__(self, directory, associate=None, *, offer_drafts=False, draft_provider=None):
         from c2_surface_adapter import AdapterInputs, Sourced, TargetAssociation
 
@@ -24,6 +30,7 @@ class PreparedSurface:
             raise ValueError('C3 evidence path must be a directory')
 
     def __call__(self, message):
+        """관측 ID에 맞는 증적을 검증하고 C3 입력 또는 초안을 반환한다."""
         identifier = message.observation_id
         if not identifier.startswith('obs-') or not all(
             c.isascii() and (c.isalnum() or c == '-') for c in identifier
@@ -120,6 +127,7 @@ class PreparedSurface:
 
     @staticmethod
     def _pose(data):
+        """경로 증적의 위치·방향이 유한하고 정규화됐는지 확인한다."""
         position, orientation = data['position'], data['orientation']
         if (
             len(position) != 3
@@ -135,6 +143,7 @@ class PreparedSurface:
 
     @staticmethod
     def _matches(pose, recorded):
+        """관측 pose가 저장된 pose와 허용 오차 안에서 같은지 비교한다."""
         position, orientation = recorded
         return (
             math.dist(pose.position, position) <= 1e-6

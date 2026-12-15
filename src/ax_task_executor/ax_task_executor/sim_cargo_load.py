@@ -1,4 +1,8 @@
-"""Confirm a Gazebo box on an AX2 cargo deck from pose and contact evidence."""
+"""Gazebo pose·접촉 근거로 AX2 적재판의 상자 상태를 확인한다.
+
+시험용 Gazebo 관측을 A3 LoadState로 변환하며, 실제 적재 센서나 물리 정지
+판정의 대체가 아니다. 유효한 pose·contact·TF가 모두 맞을 때만 상태를 신뢰한다.
+"""
 
 from itertools import product
 import json
@@ -23,11 +27,13 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 
 def stamp_ns(stamp):
+    """ROS 또는 Gazebo 시간 구조체를 나노초 정수로 변환한다."""
     return stamp.sec * 1_000_000_000 + stamp.nanosec if hasattr(stamp, 'nanosec') else (
         stamp.sec * 1_000_000_000 + stamp.nsec)
 
 
 def rotation(quaternion):
+    """정규화된 사원수에서 회전 행렬을 계산한다."""
     x, y, z, w = quaternion.x, quaternion.y, quaternion.z, quaternion.w
     if not math.isclose(math.hypot(x, y, z, w), 1., abs_tol=1e-4):
         raise ValueError('invalid Gazebo orientation')
@@ -39,6 +45,7 @@ def rotation(quaternion):
 
 
 def cargo_bounds(robot, box, size, cargo_transform):
+    """상자 꼭짓점을 적재판 좌표계로 옮겨 최소·최대 경계를 구한다."""
     corners = np.array(list(product(*((-side / 2, side / 2) for side in size))))
     r = rotation(robot.orientation)
     origin = np.array([robot.position.x, robot.position.y, robot.position.z])
@@ -53,15 +60,19 @@ def cargo_bounds(robot, box, size, cargo_transform):
 
 
 def on_deck(lower, upper):
+    """상자 경계가 적재판 안에 있고 높이 조건을 만족하는지 판정한다."""
     return (bool(np.all(lower[:2] > -0.36) and np.all(upper[:2] < 0.36))
             and abs(float(lower[2])) <= 0.02)
 
 
 def clear_of_deck(lower, upper):
+    """상자 경계가 적재판 밖으로 완전히 빠졌는지 판정한다."""
     return bool(np.any(lower[:2] > 0.36) or np.any(upper[:2] < -0.36) or upper[2] < -0.02)
 
 
 class SimCargoLoad(Node):
+    """Gazebo 관측을 읽어 시험용 적재 상태 Topic을 발행한다."""
+
     def __init__(self):
         super().__init__('sim_cargo_load')
         self.robot = self.declare_parameter('robot_id', '').value
