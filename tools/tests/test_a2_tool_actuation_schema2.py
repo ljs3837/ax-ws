@@ -214,6 +214,9 @@ class ToolNodeActuationTest(unittest.TestCase):
         self.assertFalse(self.node.arm_allowed())
 
         self.node.on_actuation(actuation(revision=2, state=ActuationState.STOPPED, arm=True))
+        self.assertFalse(self.node.arm_allowed())  # 같은 stamp로는 권한을 복구할 수 없다.
+        self.clock.now_s = 100.01
+        self.node.on_actuation(actuation(stamp_s=100.01, revision=3, state=ActuationState.STOPPED, arm=True))
         self.assertTrue(self.node.arm_allowed())
 
     # 오래된 표본(sim 나이 > 0.3 s)은 거절한다(기존 검사 유지)

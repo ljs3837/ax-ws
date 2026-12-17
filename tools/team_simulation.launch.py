@@ -5,6 +5,7 @@ import json
 from math import cos, isfinite, sin
 import os
 from pathlib import Path
+from runpy import run_path
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, mkdtemp
@@ -25,6 +26,7 @@ OPTIONS = {
     'robot_ids': 'robot_1,robot_2,robot_3,robot_4',
     'gui': 'false',
     'initial_poses': '',
+    'gazebo_start_at_initial_poses': 'false',
     'map_yaml': '',
     'map_revision': '3',
     'b2_anomaly_model_file': '',
@@ -37,6 +39,7 @@ OPTIONS = {
     'regions_file': '',
     'grant_policy_file': '',
     'arm_retraction_profiles_file': '',
+    'preview_arm_pose_file': '',
     'a3_goal_inputs_file': '',
     'c4_verified_trajectories_file': '',
     'sim_cargo_geometry_file': '',
@@ -142,6 +145,17 @@ def warehouse_initial_poses(map_yaml, robots, revision):
         dx, dy = x - tx, y - ty
         poses.append(f'{robot}={c * dx + s * dy:.6f},{-s * dx + c * dy:.6f},{-yaw:.6f}')
     return ';'.join(poses)
+
+
+def gazebo_world_spawn_poses(map_yaml, poses, revision):
+    info = yaml.safe_load(map_yaml.with_name('map_info.yaml').read_text(encoding='utf-8'))
+    if str(info['map_revision']) != revision:
+        raise ValueError('Gazebo spawn poses require matching map metadata')
+    transform = info['T_world_map']['initial']
+    tx, ty, heading = (transform[key] for key in ('x_m', 'y_m', 'yaw_rad'))
+    c, s = cos(heading), sin(heading)
+    return {robot: (tx + c * x - s * y, ty + s * x + c * y, heading + yaw)
+            for robot, (x, y, yaw) in poses.items()}
 
 
 def gazebo_route_files(directory, options):
@@ -292,7 +306,8 @@ def record_configuration(directory, options, map_yaml, initial_poses, diagnostic
     inputs = {key: options[key] for key in (
         'c1_weights', 'b3_weights', 'b2_anomaly_model_file', 'regions_file', 'grant_policy_file',
         'live_file', 'intake_file', 'gazebo_receipt_profile', 'gazebo_association_boxes', 'c2_params_file',
-        'intake_assignments_file', 'qualification_file', 'arm_retraction_profiles_file', 'a3_goal_inputs_file',
+        'intake_assignments_file', 'qualification_file', 'arm_retraction_profiles_file', 'preview_arm_pose_file',
+        'a3_goal_inputs_file',
         'c4_verified_trajectories_file', 'sim_cargo_geometry_file', 'sim_placement_file') if options[key]}
     inputs.update({'map_yaml': map_yaml, 'map_info': Path(map_yaml).with_name('map_info.yaml'),
                    'gazebo_world': share('ax_description') / 'worlds/planned/ax_warehouse.world'})
@@ -324,7 +339,8 @@ def record_configuration(directory, options, map_yaml, initial_poses, diagnostic
         files[label] = {'path': str(path), 'sha256_at_start': digest}
     predicates = json.dumps(json.loads(options['e1_predicates_json']), sort_keys=True, separators=(',', ':'))
     launch_config = {key: options[key] for key in (
-        'robot_ids', 'gui', 'map_revision', 'c1_robot_id', 'c1_robot_ids', 'c1_python', 'c1_device', 'c1_confidence',
+        'robot_ids', 'gui', 'map_revision', 'gazebo_start_at_initial_poses',
+        'c1_robot_id', 'c1_robot_ids', 'c1_python', 'c1_device', 'c1_confidence',
         'c1_imgsz', 'c1_max_rate_hz', 'c1_max_detections', 'c1_cpu_threads', 'c2_blas_threads',
         'b3_robot_id', 'auto_gazebo_profiles',
         'enable_sim_drive', 'enable_sim_arm', 'execute_post_contact', 'transporter_first_at_destination',
@@ -431,6 +447,8 @@ def configure(context):
                 options[key] = str(profiles / filename)
     drive = options['enable_sim_drive'] == 'true'
     arm = options['enable_sim_arm'] == 'true'
+    if options['preview_arm_pose_file'] and (arm or drive):
+        raise ValueError('preview_arm_pose_file is for simulated observation with drive and arm execution disabled')
     retain_intake = options['retain_intake_for_transport'] == 'true'
     receipt_source = options['receipt_observation_source']
     if receipt_source not in (*gazebo_id_sources, 'c2', 'off'):
@@ -600,8 +618,24 @@ def configure(context):
         bind_intake_session(directory, options, receipt_profile, staged_layout)
     d2_store = directory / 'd2.sqlite'
     TaskStore(d2_store).close()
+    console_template = share('ax_operations_console') / 'config/console_robots_dev.yaml'
+    console_robots = yaml.safe_load(console_template.read_text(encoding='utf-8'))
+    console_robots['robots'] = [entry for entry in console_robots['robots'] if entry['robot_id'] in robots]
+    console_robots_file = run_records / 'console_robots.yaml'
+    console_robots_file.write_text(yaml.safe_dump(console_robots), encoding='utf-8')
     report = run_records / 'localization_startup.json'
     initial_poses = options['initial_poses'] or warehouse_initial_poses(warehouse_map, robots, map_revision)
+    spawn_option = options['gazebo_start_at_initial_poses']
+    if spawn_option not in ('true', 'false'):
+        raise ValueError('gazebo_start_at_initial_poses must be true or false')
+    spawn_poses = {}
+    if spawn_option == 'true':
+        localization_launch = share('ax_localization') / 'launch/localization.launch.py'
+        parse_initial_poses = run_path(str(localization_launch))['parse_initial_poses']
+        parsed_poses = parse_initial_poses(initial_poses, robots)
+        if set(parsed_poses) != set(robots):
+            raise ValueError('Gazebo start poses require initial_poses for every active robot')
+        spawn_poses = gazebo_world_spawn_poses(Path(map_yaml), parsed_poses, map_revision)
     eta_parameters = {}
     if options['eta_model_dir']:
         catalog = (options['eta_catalog_file'] or options['live_file'] or options['intake_file']
@@ -622,7 +656,9 @@ def configure(context):
                     world='planned/ax_warehouse.world',
                     stage_receipt_sample=options['stage_receipt_sample'],
                     receipt_sample_layout=json.dumps(staged_layout, separators=(',', ':')),
-                    arm_spawn_profiles_file=options['arm_retraction_profiles_file'] if arm else '',
+                    robot_spawn_poses=json.dumps(spawn_poses, separators=(',', ':')),
+                    arm_spawn_profiles_file=(options['arm_retraction_profiles_file'] if arm
+                                             else options['preview_arm_pose_file']),
                     shared_sim_battery=options['shared_sim_battery'],
                     separate_camera_bridge=options['separate_camera_bridge'],
                     simulation_manifest_file=str(run_records / 'simulation.json'),
@@ -650,6 +686,7 @@ def configure(context):
                           remappings=[('/ax/dev/d2_mock/fleet_tasks', TASK_TOPIC)],
                           parameters=[{'use_sim_time': True, 'topics_profile': 'dev',
                                        'map_yaml': map_yaml, 'port': int(options['console_port']),
+                                       'robots_file': str(console_robots_file),
                                        'inventory_topic': '/ax/dev/d2/inventory' if options['intake_file'] else '',
                                        'receipt_event_topic': '/ax/dev/d2/receipt/events' if options['intake_file'] else '',
                                        'receipt_history_store': str(d2_store) if options['intake_file'] else '',

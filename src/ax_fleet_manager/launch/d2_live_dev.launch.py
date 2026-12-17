@@ -28,6 +28,7 @@ def launch_nodes(context):
         'arm_retraction_profiles_file', 'sim_placement_file', 'placement_map_info', 'intake_trajectories_file',
         'require_intake_surface', 'require_intake_post_contact', 'transporter_first_at_destination',
         'stats_file', 'intake_candidate_drafts_dir', 'intake_surface_robot_ids',
+        'manipulation_result_timeout_s',
         'd4_hold_topic', 'd4_hold_source', 'd4_fleet_topic', 'd4_fleet_source',
         'd1_localization_source_id', 'assisted_agent_root', 'assisted_d4_source', 'enable_development_spare')}
     sim = value['use_sim_time'].lower() == 'true'
@@ -41,6 +42,7 @@ def launch_nodes(context):
                 parameters=[{'mode': MIXED, 'live_kinds': live_kinds, 'robot_ids': robots,
                              'store_path': value['store_path'],
                              'stats_file': value['stats_file'],
+                             'manipulation_result_timeout_s': float(value['manipulation_result_timeout_s']),
                              'd1_store_dir': value['d1_store_dir'],
                              'd1_localization_source_id': value['d1_localization_source_id'],
                              'assisted_agent_root': value['assisted_agent_root'],
@@ -115,6 +117,7 @@ def generate_launch_description():
         DeclareLaunchArgument('live_file', default_value=str(share / 'config' / 'dev_live.json')),
         DeclareLaunchArgument('robot_ids', default_value='robot_1,robot_2,robot_3,robot_4'),
         DeclareLaunchArgument('map_revision', default_value='3'),
+        DeclareLaunchArgument('manipulation_result_timeout_s', default_value='60.0'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('output_topic', default_value='/ax/dev/d2_live/fleet_tasks'),
         OpaqueFunction(function=launch_nodes),

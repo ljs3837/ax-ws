@@ -72,16 +72,23 @@ def make_policy(robots, include_plant=False):
                                 ns='/', node='gazebo_plant')
         robot_topics = [f'/ax/{robot}/*' for robot in robots]
         dev_topics = [TASKS, '/ax/dev/d2/*', '/ax/fleet/corridor/*']
-        shared_topics = ['/clock', '/tf', '/tf_static', '/map', '/map_updates', '/map_server/*',
+        shared_topics = ['/clock', '/tf', '/tf_static', '/bond', '/map', '/map_updates', '/map_server/*',
                          '/diagnostics', '/rosout', '/parameter_events']
+        executor_displays = ['/a3_mock/result_display',
+                             *(f'/a3_mock/{robot}/result_display' for robot in robots)]
         _permissions(profile, 'topics', 'publish', 'topic', robot_topics + dev_topics + shared_topics
-                     + [SPARE_REQUEST])
+                     + executor_displays + [SPARE_REQUEST, '/ax/fleet/time_validity'])
         _permissions(profile, 'topics', 'subscribe', 'topic', robot_topics + dev_topics + shared_topics
                      + ['/ax/fleet/tasks', snapshot, plan, *shared, *proposals, SPARE_DECISION])
         services = robot_topics + ['/ax/dev/d2/*', '/ax/fleet/corridor/*', '/map_server/*',
                                   '/corridor_manager/*', '/d4_assignment_checks/*']
-        for direction in ('request', 'reply'):
-            _permissions(profile, 'services', direction, 'service', services)
+        startup_nodes = ('ax_localization_preflight', 'ax_localization_merge_preflight',
+                         'ax_operations_console', 'ax_team_nav2_startup', 'ros_gz_bridge', 'ros_gz_sim',
+                         'd2_dev_live', 'd2_group_dev_publisher', 'd2_gazebo_receipt', 'd2_dev_intake',
+                         'd2_c2_receipt', 'd4_a3_status_input', 'launch_ros_*')
+        startup_parameters = [f'/{node}/{service}' for node in startup_nodes for service in PARAMETER_SERVICES]
+        _permissions(profile, 'services', 'request', 'service', services + ['/ax/fleet/safe_stop/request'])
+        _permissions(profile, 'services', 'reply', 'service', services + startup_parameters)
         for direction in ('call', 'execute'):
             _permissions(profile, 'actions', direction, 'action', robot_topics)
     return policy

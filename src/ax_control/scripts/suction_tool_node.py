@@ -41,6 +41,7 @@ attached는 원시 신호이며 보유 판정은 C4 담당이다. 압력값을 �
 - 기록 도중 중단되면 같은 ID를 재전송해도 물리 명령을 다시 전달하지 않는다.
 """
 
+from collections import deque
 import hashlib
 import json
 import math
@@ -241,6 +242,7 @@ class SuctionToolNode(Node):
         self.object_id = ""
         self.plugin_received = None
         self.plugin_stamp_ns = 0
+        self.plugin_samples = deque(maxlen=64)
         self.last_ros_ns = 0
 
         # StateMeta용 값. 프로세스마다 새 세션이고 상태가 바뀔 때마다 revision이 오른다.
@@ -318,13 +320,19 @@ class SuctionToolNode(Node):
             self._track_ros_clock(ros_now)
             if stamp <= self.plugin_stamp_ns or stamp - ros_now > 50_000_000:
                 return
-            self.attached = fields[0] == "1"
-            self.object_id = fields[1] if self.attached else ""
+            attached = fields[0] == "1"
+            object_id = fields[1] if attached else ""
+            if (attached, object_id) != (self.attached, self.object_id):
+                # Never carry proof across a release, reattachment or object change.
+                self.plugin_samples.clear()
+            self.attached, self.object_id = attached, object_id
             self.plugin_received = boottime_seconds()
             self.plugin_stamp_ns = stamp
+            self.plugin_samples.append((stamp, self.plugin_received))
 
     def _track_ros_clock(self, ros_now):
         if ros_now < self.last_ros_ns:
+            self.plugin_samples.clear()
             self.plugin_received = None
             self.plugin_stamp_ns = 0
             self.actuation = None
@@ -551,8 +559,11 @@ class SuctionToolNode(Node):
             self._track_ros_clock(ros_now)
             attached = self.attached
             object_id = self.object_id
-            received = self.plugin_received
-            stamp = self.plugin_stamp_ns
+            # Gazebo transport may beat /clock. Only observations from the
+            # current uninterrupted state with their original timestamps count.
+            stamp, received = next(
+                (sample for sample in reversed(self.plugin_samples) if sample[0] <= ros_now),
+                (0, None))
             fresh = (received is not None
                      and 0 <= boottime_seconds() - received <= STATE_EXPIRY_SECONDS
                      and 0 <= ros_now - stamp <= int(STATE_EXPIRY_SECONDS * 1e9))

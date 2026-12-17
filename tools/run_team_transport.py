@@ -1,4 +1,5 @@
 """Run one physical two-robot transport with an independent K0 capture."""
+from collections import deque
 from contextlib import ExitStack
 import json
 import math
@@ -16,6 +17,7 @@ from scipy.spatial.transform import Rotation
 from scipy.optimize import least_squares
 
 import rclpy
+from action_msgs.msg import GoalStatusArray
 from control_msgs.action import FollowJointTrajectory
 from controller_manager_msgs.srv import ListControllers
 from gz.msgs10.pose_v_pb2 import Pose_V
@@ -43,7 +45,7 @@ from lifecycle_msgs.srv import GetState
 from nav2_msgs.msg import Costmap
 from nav2_msgs.srv import ManageLifecycleNodes
 from nav_msgs.msg import Path as NavigationPath
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import JointState, LaserScan
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 from check_tool_attach import BOX_BELOW_TCP_M, BOX_SIZE_M, spawn_box
@@ -92,7 +94,7 @@ def prepare_inputs(output, first, second, deck_offset, source_targets, report, p
         return solution.x.tolist() + [0.0]
 
     deck = solve(target, [.39, -1.12, .84, .28])
-    unload_offset = np.array([0., .06, .012])
+    unload_offset = np.array([0., 0., .012])
     unload_deck = solve(target + unload_offset, deck[:4])
     release_height = .035
     release = solve(target + [0, 0, release_height], deck[:4])
@@ -216,7 +218,11 @@ def run(output, report, stack):
     if ros_test_domain.conflicting_nodes(domain, r'^(?!/ax_test_domain_probe$).*', 2):
         raise RuntimeError('The trial domain is occupied')
     report.update(domain=domain, partition=os.environ['GZ_PARTITION'], world='planned/ax_warehouse.world',
-                  operating_approval=False, stages=[])
+                  operating_approval=False, stages=[], simulation_environment={
+                      key: os.environ[key] for key in (
+                          'AX_SIM_LOW_LOAD_PROFILE', 'AX_SIM_PHYSICS_STEP_MS', 'AX_SIM_CLOCK_MAX_HZ',
+                          'AX_SIM_CAMERA_WIDTH', 'AX_SIM_CAMERA_RATE_HZ', 'AX_SIM_LIDAR_RATE_HZ',
+                          'AX_SIM_LAZY_CAMERAS', 'GALLIUM_DRIVER') if key in os.environ})
     processes = {}
 
     def process(label, *command):
@@ -247,6 +253,34 @@ def run(output, report, stack):
     gz = GazeboNode()
     latest = {r: {} for r in ROBOTS}
     poses, task_state = {}, {}
+    arm_feedback = deque(maxlen=600)
+    arm_joints = set(ARM_JOINTS)
+    arm_status = []
+    observed_arm_status = set()
+
+    def observe_arm_feedback(message):
+        positions = {name: position if math.isfinite(position) else None
+                     for name, position in zip(message.name, message.position) if name in arm_joints}
+        velocities = {name: velocity if math.isfinite(velocity) else None
+                      for name, velocity in zip(message.name, message.velocity) if name in arm_joints}
+        stamp = message.header.stamp
+        arm_feedback.append(dict(wall_s=time.monotonic(), clock_ns=node.get_clock().now().nanoseconds,
+                                 stamp_ns=stamp.sec * 1_000_000_000 + stamp.nanosec,
+                                 positions=positions, velocities=velocities))
+
+    node.create_subscription(JointState, '/ax/robot_1/joint_states', observe_arm_feedback, qos_profile_sensor_data)
+
+    def observe_arm_status(message):
+        for status in message.status_list:
+            goal_id = bytes(status.goal_info.goal_id.uuid).hex()
+            key = goal_id, status.status
+            if key not in observed_arm_status:
+                observed_arm_status.add(key)
+                arm_status.append(dict(goal_id=goal_id, status=status.status, wall_s=time.monotonic(),
+                                       clock_ns=node.get_clock().now().nanoseconds))
+
+    node.create_subscription(GoalStatusArray, '/ax/robot_1/arm_controller/follow_joint_trajectory/_action/status',
+                             observe_arm_status, STATE)
 
     def pose_event(message):
         for item in message.pose:
@@ -359,7 +393,7 @@ def run(output, report, stack):
            f'map:={map_yaml}', f'startup_report:={b2_ready}', 'startup_timeout:=100.0', 'scan:=auto')
     wait('Both B2 localization nodes active', lambda: b2_ready.is_file() and
          json.loads(b2_ready.read_text(encoding='utf-8'))['status'] == 'active', 110)
-    launch('nav2', 'ax_navigation', 'navigation.launch.py', ids)
+    launch('nav2', 'ax_navigation', 'navigation.launch.py', ids, 'handoff_segment:=true')
     for robot in ROBOTS:
         base = f'/ax/{robot}/lifecycle_manager_navigation'
         life = node.create_client(ManageLifecycleNodes, base + '/manage_nodes')
@@ -405,9 +439,10 @@ def run(output, report, stack):
     report['object_initial_world'] = initial_box.tolist()
     store = output / 'd2.sqlite'
     TaskStore(store).close()
+    manipulation_timeout = 95.0
     launch('team', 'ax_task_executor', 'team_handoff.launch.py', ids,
            'retraction_duration_s:=14.0', 'retraction_timeout_s:=25.0',
-           'pick_and_place_timeout_s:=95.0',
+           f'pick_and_place_timeout_s:={manipulation_timeout}',
            'with_w3:=true', 'with_c4:=true', 'enable_pick_and_place:=true', 'enable_handoff_checks:=true',
            f'regions_file:={regions}', f'grant_policy_file:={policy}',
            f'corridor_database:={output / "d3.sqlite"}', f'fleet_tasks_topic:={TASK_TOPIC}',
@@ -426,6 +461,7 @@ def run(output, report, stack):
     wait('Independent K0 stream ready', lambda: observations.is_file(), 10)
     d1_dir = output / 'd1'
     launch('d2', 'ax_fleet_manager', 'd2_live_dev.launch.py', ids, f'store_path:={store}',
+           f'manipulation_result_timeout_s:={manipulation_timeout + 5.0}',
            f'd1_store_dir:={d1_dir}', f'live_file:={fixture}', f'output_topic:={TASK_TOPIC}',
            f'a3_goal_inputs_file:={goals}', f'corridor_regions_file:={regions}',
            f'corridor_policy_file:={policy}', f'arm_retraction_profiles_file:={rest}',
@@ -501,6 +537,8 @@ def run(output, report, stack):
         ) for r, data in latest.items() if 'act' in data}
         report['last_poses'] = {k: v[0].tolist() for k,v in poses.items()}
         dump(output / 'drive_trace.json', drive_trace)
+        dump(output / 'arm_feedback.json', list(arm_feedback))
+        dump(output / 'arm_controller_status.json', arm_status)
         for robot, data in latest.items():
             if 'costmap' in data:
                 costmap = data['costmap']

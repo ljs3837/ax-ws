@@ -76,6 +76,7 @@ MODEL_ARGUMENTS = {
     "stage_receipt_sample": "false",
     "receipt_sample_layout": "{}",
     "arm_spawn_profiles_file": "",
+    "robot_spawn_poses": "{}",
     "simulation_manifest_file": "",
     "robots": "2",
     "robot_ids": "",

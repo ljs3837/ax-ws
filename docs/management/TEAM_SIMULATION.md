@@ -29,6 +29,11 @@ B2가 준비되면 Nav2를 로봇별로 활성화하며 `navigation_startup.json
 기본 초기 자세는 창고 월드의 스폰 위치와 채택 지도의 초기 좌표 변환으로 계산한다.
 별도 지도를 쓸 때는 `map_yaml`, `map_revision`, `initial_poses`를 함께 지정한다.
 `initial_poses`는 `robot_1=x,y,yaw;robot_2=x,y,yaw` 형식이다. `robot_ids`에 들어 있는 모든 로봇을 채운다.
+`gazebo_start_at_initial_poses:=true`를 사용하면 같은 위치로 Gazebo 로봇도 생성한다. `map_info.yaml`의
+`T_world_map.initial`을 사용해 map 좌표를 월드 좌표로 변환하며, 실제 적용한 자세는 `simulation.json`에 남는다.
+입고 카메라의 관측 위치를 재현할 때 사용할 수 있다.
+팔 카메라 관측을 재현하려면 `preview_arm_pose_file`로 초기 관절 위치를 지정한다. 파일은 활성 조작 로봇 ID별
+`names`, `positions`, `approved: true`를 담는 JSON이다. 이 인자는 주행과 팔 작업 실행을 모두 끈 Gazebo 구성에서만 사용할 수 있다.
 Gazebo 기본 창고 지도는 rev3이며, 관제는 로컬 포트 18780에서 제공한다.
 `state_dir`를 지정하면 D2·D3·D4·D1 데이터와 A2의 로봇별 공구 명령 원장이 한 경로에 저장된다. 새 시연은 새 경로에서 시작한다.
 
@@ -290,13 +295,42 @@ Gazebo 원시 RGB-D 점군은 해당 Topic에 ROS 구독자가 생길 때 연결
 ## Gazebo 2대 운반 시나리오
 
 ```bash
-python3 tools/run_team_transport.py /tmp/ax-team-transport
+AX_SIM_LOW_LOAD_PROFILE=false AX_SIM_PHYSICS_STEP_MS=2 AX_SIM_CLOCK_MAX_HZ=250 \
+AX_SIM_CAMERA_WIDTH=320 AX_SIM_CAMERA_RATE_HZ=3 AX_SIM_LIDAR_RATE_HZ=20 AX_SIM_LAZY_CAMERAS=true \
+python3 tools/run_team_transport.py "$(mktemp -d)/trial"
 ```
 
 새 출력 경로를 사용합니다. 실행 도구가 격리된 ROS 도메인과 Gazebo 파티션을 확보하고 초기 자세,
 A4 안전 프로필, D3 정책, 상자, D2 작업, A3 입력과 C4 궤적을 준비합니다.
 Gazebo Harmonic Python 바인딩과 SciPy가 필요합니다.
 K0가 운반을 독립적으로 관측하고 결과를 `result.json`에 기록합니다.
+`arm_feedback.json`에는 운반 결과 직전 AX_1 관절 위치와 속도, JointState 시각 및 관측 노드 시각을 남긴다.
+`arm_controller_status.json`에서 팔 제어기의 성공 시각과 정지 확인 구간을 대조할 수 있다.
+
+이 시험은 미리 놓은 상자와 지정한 궤적을 사용한다. 카메라가 새 물체를 찾아 작업을 만드는 과정은 별도 시험이다.
+조작 단계에 한해 A3의 작업 대기 상한은 95초, D2의 결과 대기 상한은 100초다.
+일반 D2 실행은 기존 60초를 유지한다. 정지 확인은 실제 관절 측정값으로 시뮬레이션 시간 0.5초를 채워야 한다.
+
+두 로봇이 나란히 0.9 m를 이동할 때만 개발용 `handoff_segment:=true`를 사용한다.
+출발 자세가 목표 방향과 일치하고 전방 1 m 이내인 경우에 지도에서 직선 경로를 검사한다.
+Nav2는 odom 기준으로 이를 추종하고 기존 충돌 검사를 수행한다. 도착 후 지도 기준 자세를 다시 확인한다.
+일반 실행에서는 이 옵션이 꺼져 있으며 기존 경로 계획기를 사용한다.
+
+### 두 로봇 직선 운반 검증 결과
+
+| 실행 | D2 성공 단계 | 작업 시간 | 상자 이동 거리 | 상자 ID가 있는 적재 상태 중 무효로 바뀐 기록 |
+|---|---:|---:|---:|---:|
+| 직선 경로 적용 | 18/18 | 188.3초 | 0.8762 m | 252건 |
+| 같은 설정 반복 | 18/18 | 187.1초 | 0.8765 m | 257건 |
+| A3 위치·접촉 시각 정합 적용 | 18/18 | 191.9초 | 0.8765 m | 3건 |
+
+작업 시간은 초기 구동을 제외한 D2 작업 관측 시작부터 완료까지다. 세 실행에서 K0의 주행 및 전체 대조는
+모두 `MATCH`였다. 상자를 두 번 잡고 두 번 놓았고 최종 좌표는 `station_dst`의 지정 범위 안에 있었다.
+적재함은 하역을 위해 상자를 들어 올리는 중에 비게 된다. 최종 배치 뒤의 빈 적재함 확인은
+`unload_confirm_empty`의 LIVE 결과와 같은 goal UUID의 A3 성공 기록에서 확인했다.
+
+K0는 상태가 바뀌면 기록한다. 표의 수치는 수신 실패율이 아니며 상자를 옮기는 도중 접촉 근거가 없는 구간도 포함한다.
+최종 설정은 한 번 실행했다. 자동 입고 인식, 출발지 복귀, 일반 창고 경로와 4대 동시 운반은 이 시험 범위에 포함되지 않는다.
 
 ### 개발 Agent 보안과 기록
 
@@ -309,6 +343,15 @@ ros2 launch tools/team_simulation.launch.py agent_keystore:=/tmp/ax-team-securit
 생성한다. Gazebo 장치들은 개발 전용 공유 enclave를 사용하며 Agent 제안 토픽 권한은 Agent별 enclave에만
 부여한다. 사용자가 마련한 장치 정책은 `--plant-policy`로 함께 서명할 수 있다.
 공개 설계 및 사용법은 [ROS 2 접근 제어 문서](https://repo.test.ros2.org/en/jazzy/Tutorials/Advanced/Security/Access-Controls.html)를 따른다.
+
+격리 실행에서는 서명할 때와 실행할 때 같은 ROS 도메인을 사용한다. 예제의 225는 사용 가능한 팀 도메인으로 바꿀 수 있다.
+서명된 세션은 루프백 프로필의 직접 DDS 탐색을 사용한다.
+
+```bash
+ROS_DOMAIN_ID=225 python3 tools/provision_team_agent_security.py /tmp/ax-team-security-225 --gazebo-plant --sign
+python3 tools/run_gazebo_team_session.py --domain-id 225 --state-dir /tmp/ax-team-secured-225 \
+  agent_keystore:=/tmp/ax-team-security-225/keystore agent_plant_enclave:=/ax/gazebo_plant
+```
 
 실행의 `state_dir`를 지정해 제안 판정에서 작업 결과까지 한 번에 조회한다.
 
@@ -373,3 +416,29 @@ B2와 A4 진단 점수는 기존 안전 기준과 독립적으로 기록한다. 
 
 운영 모델로 생성한 `ASSISTED` 계획 반영, 신규 상자의 집기부터 목적지 적치까지, 4대 동시 운반은 미검증이다.
 운반에서 가져온 D1 주행 시간 표본은 한 작업의 두 구간이다. ETA 학습에 필요한 서로 다른 작업 최소 10건을 채워야 한다.
+
+## 입고 관측 및 운반 후속 시험 — 2026-12-11
+
+- 새 스폰 위치에 맞춰 B2 초기 위치를 설정하고 AX_2 전방 카메라와 AX_1 팔 카메라에서 갈색 상자를 촬영했다.
+  AX_2의 상자가 완전히 보이는 한 프레임에서 기존 모델의 검출 점수는 320 입력에서 0.340, 640 입력에서 0.661이었다.
+  기존 가중치와 640 입력의 Gazebo 시험에서 C2는 실제 검출을 깊이와 연결해 유효한 평면을 발행했다.
+  지도 좌표에서 관측한 면은 상자의 옆면이었고, 윗면 대조가 필요한 입고 작업은 생성되지 않았다.
+  같은 배치의 높이 대조에서 Gazebo의 AX_2 차체 높이는 약 0.290 m였고 `odom → base_link` 높이는 0 m였다.
+  지면을 기준으로 쓰는 3D 관측에는 높이 좌표계 정합 확인이 필요하다.
+  AX_1 시험에서는 흡착구가 화면 일부를 가렸으며 기본 신뢰도에서 정확한 상자 검출과 C2 입고 등록을 확인하지 못했다.
+- 입고 위치의 상자에서 훈련 18장, 검증 8장, 시험 10장을 새로 모았다. 비교 후보는 신뢰도 0.60에서 입고 시험 양성 8개 중
+  7개를 검출했다(기존 가중치 4개). 기존 확인 세트의 게시 결과인 검출 24개와 오탐 0개는 유지했다.
+  실제 AX_1 팔 카메라 화면에서는 후보가 로봇 부품을 오검출해 기본 가중치 채택을 보류했다.
+- Jazzy 시작 도구는 DDS 탐색기 자체 노드와 공유 메모리 잠금 경고를 탐색 결과에서 구분한다. 다른 노드를 발견하면 그 도메인을 건너뛴다.
+- 10 ms 저부하 운반 재시험에서 Nav2 출발지 도착은 두 대 모두 성공했다. AX_1은 인계 잠금 확인 단계에서
+  `HANDOFF_LOCK_LOST`를 반환했다. 독립 관측 7초의 RTF는 약 0.756이었다. 이 조건에서 집기 이후는 미검증이다.
+- 2 ms 운반에서는 두 로봇 주행과 인계 잠금에 성공했고 집기는 `ACTUATION_STOP_UNCONFIRMED`에서 멈췄다.
+  마지막 0.983초에 관측한 관절 표본 57개는 모두 위치와 속도 기준 범위에 있었다. 그동안 진행된 시뮬레이션 시간은 0.560초였다.
+  제어기 Action 상태를 추가한 반복 시험에서는 첫 집기 동작이 `SAFETY_STAMP_FUTURE`로 중단됐다.
+  팔 제어기의 성공 관측은 사전 이동 자세 준비에 해당했고, 집기 정지 확인 구간은 재현하지 못했다.
+- 캐시에 남은 rev3 원장 103개에서 학습 필터를 통과한 LIVE 성공 주행 표본은 10개였고, 서로 다른 작업은 5건이었다.
+  ETA 모델 학습의 최소 조건은 서로 다른 작업 10건이다.
+- 서명한 별도 도메인에서 E1 자격 증명으로 보낸 시험 제안이 D4에 도착했고, D4 자격 증명으로 보낸 기록 전용 응답이 돌아왔다.
+  E1 자격 증명으로 D4 결정 발행자를 생성하려는 요청은 거절됐다. 서명된 전체 Gazebo에서는 부팅과 입고 2건까지 확인했다.
+  암호화된 지도·센서 메시지 전송의 Fast DDS 버퍼 오류가 남아 전체 `ASSISTED`의 D2 순서 기록은 확인하지 못했다.
+- Jazzy에서 담당 기능 회귀 묶음 659건과 탐색·인증·Agent 집중 회귀 묶음 35건이 통과했다. 두 묶음에는 공통 시험이 있다.

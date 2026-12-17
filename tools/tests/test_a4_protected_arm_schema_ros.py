@@ -94,11 +94,11 @@ class ProtectedArmSchemaRosTest(unittest.TestCase):
         self.assertTrue(future.done(), 'ROS future did not complete')
         return future.result()
 
-    def publish_safety(self, stamp=None):
+    def publish_safety(self, stamp=None, *, level=SafetyState.CLEAR, revision=1):
         stamp = stamp or self.node.get_clock().now().to_msg()
         message = SafetyState()
         message.robot_id = ROBOT
-        message.level = SafetyState.CLEAR
+        message.level = level
         message.sensor_valid = True
         message.front_sensor_valid = True
         message.rear_sensor_valid = True
@@ -110,7 +110,7 @@ class ProtectedArmSchemaRosTest(unittest.TestCase):
         message.meta.schema_version = 1
         message.meta.source_id = 'a4-protected-test-b4'
         message.meta.source_session_id = 'safety-session'
-        message.meta.revision = 1
+        message.meta.revision = revision
         message.meta.valid = True
         self.safety_pub.publish(message)
 
@@ -199,7 +199,7 @@ class ProtectedArmSchemaRosTest(unittest.TestCase):
             self.executor.spin_once(timeout_sec=0.02)
         self.assertFalse(self.send_goal().accepted)
 
-    def test_early_grant_preserves_current_permission_and_early_denial_stops(self):
+    def start_with_clock(self):
         self.start_server(sim_time=True)
         clock = self.node.create_publisher(Clock, '/clock', 10)
         deadline = time.monotonic() + 2
@@ -211,6 +211,41 @@ class ProtectedArmSchemaRosTest(unittest.TestCase):
         for _ in range(10):
             clock.publish(Clock(clock=now))
             self.executor.spin_once(timeout_sec=.02)
+        return clock, now
+
+    def test_early_safety_refresh_preserves_only_matching_unexpired_clear(self):
+        clock, now = self.start_with_clock()
+        ahead = Time(sec=10, nanosec=20_000_000)
+        for _ in range(5):
+            self.publish_safety(now)
+            self.publish_actuation(stamp=now)
+            self.executor.spin_once(timeout_sec=.01)
+        self.publish_safety(ahead, revision=2)
+        for _ in range(5):
+            self.executor.spin_once(timeout_sec=.01)
+        handle = self.send_goal()
+        self.assertTrue(handle.accepted)
+        self.spin_until(handle.get_result_async())
+        # A pending refresh must never override a stop, even after /clock catches up.
+        self.publish_safety(ahead, level=SafetyState.STOP_REQUIRED, revision=3)
+        for _ in range(5):
+            clock.publish(Clock(clock=ahead))
+            self.publish_actuation(stamp=ahead)
+            self.executor.spin_once(timeout_sec=.01)
+        self.assertFalse(self.send_goal().accepted)
+
+    def test_frozen_clock_cannot_renew_safety_through_pending_refresh(self):
+        _, now = self.start_with_clock()
+        self.publish_safety(now)
+        deadline = time.monotonic() + .65
+        while time.monotonic() < deadline:
+            self.publish_safety(Time(sec=10, nanosec=20_000_000), revision=2)
+            self.publish_actuation(stamp=now)
+            self.executor.spin_once(timeout_sec=.02)
+        self.assertFalse(self.send_goal().accepted)
+
+    def test_early_grant_preserves_current_permission_and_early_denial_stops(self):
+        clock, now = self.start_with_clock()
         self.publish_safety(stamp=now)
         self.publish_actuation(session='ahead-session', stamp=Time(sec=10, nanosec=20_000_000))
         for _ in range(5):

@@ -98,6 +98,15 @@ ProtectedArmServer::ProtectedArmServer() : Node("a4_protected_arm_server") {
   RCLCPP_WARN(get_logger(),"ProtectedArmTrajectory requires validated joint limits and A3 lease. Default disabled.");
 }
 
+void ProtectedArmServer::promote_safety(double sim_now) {
+  if (!pending_safety_ || pending_safety_->stamp > sim_now) return;
+  safety_ = *pending_safety_->message;
+  safety_revision_ = safety_.meta.revision;
+  safety_stamp_ = pending_safety_->stamp;
+  safety_received_ = pending_safety_->received;
+  pending_safety_.reset();
+}
+
 void ProtectedArmServer::on_safety(ax_interfaces::msg::SafetyState::SharedPtr m) {
   // 수신 시각은 ROS timestamp와 별개로 기록해 통신 단절 timeout도 감지한다.
 
@@ -108,10 +117,28 @@ void ProtectedArmServer::on_safety(ax_interfaces::msg::SafetyState::SharedPtr m)
       meta.source_id.empty() || meta.source_session_id.empty() || meta.revision == 0 ||
       !std::isfinite(stamp) || stamp <= 0.0) return;
   if (retired_safety_sessions_.count(meta.source_session_id) != 0) return;
+  const double sim_now = now().seconds();
+  promote_safety(sim_now);
   if (got_safety_ && meta.source_session_id != safety_session_)
     retired_safety_sessions_.insert(safety_session_);
   if (got_safety_ && meta.source_session_id == safety_session_ &&
       (meta.revision < safety_revision_ || stamp < safety_stamp_)) return;
+  // Only an otherwise identical refresh may wait for /clock. Keep both
+  // expiry checks on the previous observation until the new stamp is due.
+  if (got_safety_ && m->level < ax_interfaces::msg::SafetyState::STOP_REQUIRED &&
+      stamp > sim_now && stamp - sim_now <= kMaxActuationClockLeadS) {
+    auto comparable = *m;
+    comparable.meta.header.stamp = safety_.meta.header.stamp;
+    comparable.meta.revision = safety_revision_;
+    if (comparable == safety_) {
+      if (!pending_safety_ || (stamp >= pending_safety_->stamp &&
+          meta.revision >= pending_safety_->message->meta.revision)) {
+        pending_safety_ = SafetyRefresh{std::move(m), stamp, boot_now()};
+      }
+      return;
+    }
+  }
+  pending_safety_.reset();
   safety_=*m;
   safety_session_ = meta.source_session_id;
   safety_revision_ = meta.revision;
@@ -173,6 +200,10 @@ void ProtectedArmServer::on_joint_state(sensor_msgs::msg::JointState::SharedPtr 
   const double sim_now = now().seconds();
   const double previous_stamp = stop_observations_.empty() ?
     stop_sample_stamp_ : stop_observations_.back().stamp;
+  // A second stationary reading at the same tick contributes zero time.
+  // Do not renew receipt freshness. A conflicting reading still breaks the hold.
+  if (stamp == previous_stamp && stamp > 0.0 && header_stamp.nanosec < 1000000000u &&
+      std::abs(stamp - sim_now) <= kStopFeedbackTtlS && joints_at_target(*m)) return;
   if (stamp <= 0.0 || header_stamp.nanosec >= 1000000000u || stamp <= previous_stamp ||
       std::abs(stamp - sim_now) > kStopFeedbackTtlS ||
       stop_observations_.size() >= kMaxStopObservations) {
@@ -197,6 +228,7 @@ bool ProtectedArmServer::safety_ready(std::string *why) {
     return false;
   };
   const auto sim_time = now();
+  promote_safety(sim_time.seconds());
   promote_actuation(sim_time.seconds());
   if (!enabled_) return fail("ARM_DISABLED");
   if (!got_safety_) return fail("SAFETY_NOT_RECEIVED");
@@ -563,6 +595,10 @@ void ProtectedArmServer::tick() {
     }
     // 제한시간은 통신·복구 대기의 계약 기준인 steady clock을 유지한다.
     if (seconds(stop_confirm_start_) > stop_confirm_timeout_) {
+      RCLCPP_WARN(get_logger(), "Stop timeout: sim_elapsed=%.6f stable=%.6f last_feedback_age=%.6f",
+        sim_now - stop_confirm_sim_start_,
+        stable_stop_since_sim_ ? stop_sample_stamp_ - *stable_stop_since_sim_ : 0.0,
+        sim_now - stop_sample_stamp_);
       finish(false,"ACTUATION_STOP_UNCONFIRMED");return;
     }
     if (actual_stop_confirmed(sim_now)) finish(true,"");
