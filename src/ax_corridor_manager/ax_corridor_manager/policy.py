@@ -1,4 +1,9 @@
-"""Check whether the supplied D3 policy authorizes the selected B3 regions."""
+"""D3 정책이 선택한 B3 영역에서 사용 가능한지 확인한다.
+
+정책 파일은 B3 영역 파일의 해시·지도 revision·운영 범위를 함께 확인한 뒤에만
+통로 허가 근거로 사용한다. 이 모듈은 통로를 실제로 열거나 로봇을 움직이지 않고,
+검토·승인된 정책의 범위만 읽기 전용으로 반환한다.
+"""
 
 from hashlib import sha256
 import json
@@ -11,7 +16,12 @@ DIRECTIONAL_POLICY = 'directional_fifo_v1'
 
 
 def load_policy(path, regions_data, regions, *, use_sim_time, task_topic):
-    """Activate a reviewed policy only for its exact catalog and deployment scope."""
+    """검토된 정책을 정확히 일치하는 영역·배포 범위에서만 활성화한다.
+
+    입력값은 정책 경로, B3 영역 파일 원문, 영역 정보, 시뮬레이션 시각 사용 여부와
+    작업 목록 topic이다. 반환값은 통로 ID·방향 규칙·비상 목적지 집합이며, 형식·해시·
+    승인·운영 범위가 하나라도 맞지 않으면 예외를 내거나 빈 허가를 반환한다.
+    """
     if not path:
         return (), {}, frozenset()
 
@@ -95,6 +105,7 @@ def load_policy(path, regions_data, regions, *, use_sim_time, task_topic):
 
 
 def approved_corridors(path, regions_data, regions, *, use_sim_time, task_topic):
+    """D3 정책 검증을 거친 통로 ID만 반환하고, 실제 허가나 구동을 직접 수행하지 않는다."""
     return load_policy(
         path, regions_data, regions, use_sim_time=use_sim_time, task_topic=task_topic
     )[0]

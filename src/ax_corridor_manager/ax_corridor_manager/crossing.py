@@ -1,4 +1,10 @@
-"""Drive one authorized corridor crossing through the existing D1 client."""
+"""검증된 D3 통로 허가를 사용해 D1 주행을 단계적으로 진행한다.
+
+B3 통로 관측과 D3 허가·소유자·revision을 모두 확인한 뒤에만 진입·주행·이탈을
+요청한다. 관측이 stale이거나 허가가 사라지면 주행을 계속하지 않고 정지·실패 상태로
+남겨 안전한 재검토가 가능하도록 한다. 이 파일은 주행 명령을 직접 우회하지 않고
+기존 D1 client와 A4 정지 경계를 통해서만 요청을 전달한다.
+"""
 
 import math
 from uuid import uuid4
@@ -16,7 +22,11 @@ from tf2_ros import Buffer, TransformListener
 
 
 def stamp_ns(meta):
-    """Convert a normalized ROS header stamp to nanoseconds."""
+    """정규화된 ROS header 시각을 nanosecond로 바꾼다.
+
+    잘못된 sec/nanosec는 0으로 반환해 미래·비정상 시각이 신선한 근거로 사용되지
+    않도록 한다.
+    """
     stamp = meta.header.stamp
     if stamp.sec < 0 or not 0 <= stamp.nanosec < 1_000_000_000:
         return 0
@@ -24,7 +34,11 @@ def stamp_ns(meta):
 
 
 class Evidence:
-    """Keep one ordered STATE stream with ROS and wall-clock freshness checks."""
+    """ROS 시각과 단조 시각으로 하나의 순서 있는 STATE 근거를 관리한다.
+
+    같은 source session의 revision·stamp가 뒤로 가거나 retired session이 다시 오면
+    무시하고, invalid·stale·미래 관측은 통로 허가 근거로 사용하지 않는다.
+    """
 
     def __init__(self, node, source, ttl):
         """Track the source's current session and last accepted sample."""
@@ -36,7 +50,7 @@ class Evidence:
         self.pending = None
 
     def fresh(self, meta):
-        """Check provenance and sender time before accepting an observation."""
+        """출처·schema·revision·송신 시각이 현재 TTL 안인지 확인한다."""
         stamp = stamp_ns(meta)
         return (
             meta.valid
@@ -49,7 +63,11 @@ class Evidence:
         )
 
     def receive(self, message):
-        """Replace the latest evidence, including explicit invalidation."""
+        """새 관측을 순서대로 반영하고 명시적 invalidation은 기존 근거를 지운다.
+
+        아직 도착하지 않은 /clock보다 미래인 관측은 즉시 승인하지 않고 pending으로
+        보류하여, executor 처리 순서 때문에 안전 기준이 흔들리지 않게 한다.
+        """
         meta = message.meta
         if meta.source_id != self.source or meta.source_session_id in self.retired:
             return
@@ -95,7 +113,7 @@ class Evidence:
         self.sample_received = received
 
     def current(self):
-        """Return a sample only while both freshness limits still hold."""
+        """ROS·단조 시각 freshness가 모두 유효할 때만 현재 관측을 반환한다."""
         if self.pending:
             message, received, cursor = self.pending
             if boottime() - received >= self.ttl:
@@ -109,7 +127,12 @@ class Evidence:
 
 
 class CorridorCrossing:
-    """Request, cross and release one lane. Poll advance() on D1's executor."""
+    """한 통로의 진입·주행·이탈을 관리하는 D1 executor용 상태 기계다.
+
+    ``advance()``가 관측과 service 응답을 한 단계씩 처리하며, abort·timeout·허가
+    상실 시에는 다음 poll에서 정지 절차로 들어간다. grant ID와 corridor revision을
+    확인하지 못한 상태에서는 진입·주행·해제를 허용하지 않는다.
+    """
 
     TRANSIENT_ENTRY_REASONS = {
         'ASSIGNMENT_STALE',
@@ -237,11 +260,11 @@ class CorridorCrossing:
         return 'west' if x < west else 'east'
 
     def approach_observed(self):
-        """Report B3 approach proximity so a caller can stop before requesting a grant."""
+        """B3 접근 관측을 알려 호출자가 허가 요청 전에 정지할 수 있게 한다."""
         return self._observation() == CorridorObservation.APPROACHING
 
     def staged_after_cancel(self, execution_id):
-        """Bind the planned canceled approach to the next D1 crossing."""
+        """취소된 접근의 정지 실행 ID를 다음 D1 통로 주행에 연결한다."""
         if self.phase != 'entry' or not execution_id:
             raise ValueError('A staging stop must be bound before entry')
         self.staged_stop_id = execution_id
@@ -284,12 +307,16 @@ class CorridorCrossing:
         self.phase = 'stopping' if self.phase == 'driving' else 'failed'
 
     def abort(self, reason):
-        """Cancel a dispatched crossing on the next poll and retain its grant."""
+        """다음 poll에서 진행 중인 통로를 정지시키고 grant 기록은 보존한다."""
         if self.phase not in ('released', 'failed', 'stopping'):
             self._fail(reason)
 
     def advance(self):
-        """Advance from current observations and leave failed crossings reserved."""
+        """현재 관측과 service 응답으로 상태를 한 단계 진행한다.
+
+        실패한 통로는 허가를 지운 뒤 새 주행으로 바꾸지 않고 실패 상태에 남겨,
+        재허가·재관측 없이 작업이 계속되는 안전 우회를 막는다.
+        """
         if self.phase in ('released', 'failed'):
             return self.phase
         if self.phase != 'stopping' and boottime() >= self.deadline:
