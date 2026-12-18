@@ -1,18 +1,32 @@
-"""Drive one authorized corridor crossing through the existing D1 client."""
+"""검증된 D3 통로 허가를 사용해 D1 주행을 단계적으로 진행한다.
+
+B3 통로 관측과 D3 허가·소유자·revision을 모두 확인한 뒤에만 진입·주행·이탈을
+요청한다. 관측이 stale이거나 허가가 사라지면 주행을 계속하지 않고 정지·실패 상태로
+남겨 안전한 재검토가 가능하도록 한다. 이 파일은 주행 명령을 직접 우회하지 않고
+기존 D1 client와 A4 정지 경계를 통해서만 요청을 전달한다.
+"""
+
 import math
 from uuid import uuid4
 
 from ax_corridor_manager.manager import boottime
 from ax_corridor_manager.node import recent_robot_x, STATE_QOS
 from ax_interfaces.msg import (
-    CorridorObservation, CorridorObservationList, CorridorState, CorridorStateList,
+    CorridorObservation,
+    CorridorObservationList,
+    CorridorState,
+    CorridorStateList,
 )
 from ax_interfaces.srv import ReleaseCorridor, RequestCorridorEntry
 from tf2_ros import Buffer, TransformListener
 
 
 def stamp_ns(meta):
-    """Convert a normalized ROS header stamp to nanoseconds."""
+    """정규화된 ROS header 시각을 nanosecond로 바꾼다.
+
+    잘못된 sec/nanosec는 0으로 반환해 미래·비정상 시각이 신선한 근거로 사용되지
+    않도록 한다.
+    """
     stamp = meta.header.stamp
     if stamp.sec < 0 or not 0 <= stamp.nanosec < 1_000_000_000:
         return 0
@@ -20,7 +34,11 @@ def stamp_ns(meta):
 
 
 class Evidence:
-    """Keep one ordered STATE stream with ROS and wall-clock freshness checks."""
+    """ROS 시각과 단조 시각으로 하나의 순서 있는 STATE 근거를 관리한다.
+
+    같은 source session의 revision·stamp가 뒤로 가거나 retired session이 다시 오면
+    무시하고, invalid·stale·미래 관측은 통로 허가 근거로 사용하지 않는다.
+    """
 
     def __init__(self, node, source, ttl):
         """Track the source's current session and last accepted sample."""
@@ -32,19 +50,35 @@ class Evidence:
         self.pending = None
 
     def fresh(self, meta):
-        """Check provenance and sender time before accepting an observation."""
+        """출처·schema·revision·송신 시각이 현재 TTL 안인지 확인한다."""
         stamp = stamp_ns(meta)
-        return (meta.valid and meta.schema_version == 1 and meta.source_id == self.source
-                and bool(meta.source_session_id) and meta.revision > 0 and stamp > 0
-                and 0 <= self.node.get_clock().now().nanoseconds - stamp < self.ttl * 1e9)
+        return (
+            meta.valid
+            and meta.schema_version == 1
+            and meta.source_id == self.source
+            and bool(meta.source_session_id)
+            and meta.revision > 0
+            and stamp > 0
+            and 0 <= self.node.get_clock().now().nanoseconds - stamp < self.ttl * 1e9
+        )
 
     def receive(self, message):
-        """Replace the latest evidence, including explicit invalidation."""
+        """새 관측을 순서대로 반영하고 명시적 invalidation은 기존 근거를 지운다.
+
+        아직 도착하지 않은 /clock보다 미래인 관측은 즉시 승인하지 않고 pending으로
+        보류하여, executor 처리 순서 때문에 안전 기준이 흔들리지 않게 한다.
+        """
         meta = message.meta
         if meta.source_id != self.source or meta.source_session_id in self.retired:
             return
         cursor = meta.source_session_id, meta.revision, stamp_ns(meta)
-        if not meta.valid or meta.schema_version != 1 or not cursor[0] or not cursor[1] or not cursor[2]:
+        if (
+            not meta.valid
+            or meta.schema_version != 1
+            or not cursor[0]
+            or not cursor[1]
+            or not cursor[2]
+        ):
             self.sample = None
             self.pending = None
             return
@@ -79,7 +113,7 @@ class Evidence:
         self.sample_received = received
 
     def current(self):
-        """Return a sample only while both freshness limits still hold."""
+        """ROS·단조 시각 freshness가 모두 유효할 때만 현재 관측을 반환한다."""
         if self.pending:
             message, received, cursor = self.pending
             if boottime() - received >= self.ttl:
@@ -93,20 +127,45 @@ class Evidence:
 
 
 class CorridorCrossing:
-    """Request, cross and release one lane. Poll advance() on D1's executor."""
+    """한 통로의 진입·주행·이탈을 관리하는 D1 executor용 상태 기계다.
+
+    ``advance()``가 관측과 service 응답을 한 단계씩 처리하며, abort·timeout·허가
+    상실 시에는 다음 poll에서 정지 절차로 들어간다. grant ID와 corridor revision을
+    확인하지 못한 상태에서는 진입·주행·해제를 허용하지 않는다.
+    """
 
     TRANSIENT_ENTRY_REASONS = {
-        'ASSIGNMENT_STALE', 'STOP_NOT_CONFIRMED', 'WAITING_TURN', 'CORRIDOR_BLOCKED',
+        'ASSIGNMENT_STALE',
+        'STOP_NOT_CONFIRMED',
+        'WAITING_TURN',
+        'CORRIDOR_BLOCKED',
     }
     TRANSIENT_EXIT_REASONS = {'EXIT_NOT_CONFIRMED', 'CORRIDOR_BLOCKED'}
     TERMINAL_NAV = {'ARRIVED', 'REJECTED', 'ABORTED', 'CANCELED', 'UNKNOWN'}
 
-    def __init__(self, node, navigation, regions, corridor_id, entrance, *, execution_id,
-                 assignment_id, assignment_generation, timeout_s=210.0, tf_buffer=None):
+    def __init__(
+        self,
+        node,
+        navigation,
+        regions,
+        corridor_id,
+        entrance,
+        *,
+        execution_id,
+        assignment_id,
+        assignment_generation,
+        timeout_s=210.0,
+        tf_buffer=None,
+    ):
         """Use the same approved rev3 region catalog that B3 and D3 load."""
-        if (regions.get('approved') is not True or regions.get('frame_id') != 'map'
-                or regions.get('map_revision') != 3 or entrance not in ('west', 'east')
-                or not math.isfinite(timeout_s) or timeout_s <= 0):
+        if (
+            regions.get('approved') is not True
+            or regions.get('frame_id') != 'map'
+            or regions.get('map_revision') != 3
+            or entrance not in ('west', 'east')
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
             raise ValueError('Approved warehouse rev3 regions and an entrance side are required')
         if not execution_id or not assignment_id or assignment_generation <= 0:
             raise ValueError('Execution and current assignment IDs are required')
@@ -145,11 +204,16 @@ class CorridorCrossing:
         self.tf_listener = TransformListener(self.tf_buffer, node) if tf_buffer is None else None
         self.subscriptions = [
             node.create_subscription(
-                CorridorObservationList, f'/ax/{self.robot}/perception/corridor_observation',
-                self._observe, STATE_QOS,
+                CorridorObservationList,
+                f'/ax/{self.robot}/perception/corridor_observation',
+                self._observe,
+                STATE_QOS,
             ),
             node.create_subscription(
-                CorridorStateList, '/ax/fleet/corridor/state', self.permits.receive, STATE_QOS,
+                CorridorStateList,
+                '/ax/fleet/corridor/state',
+                self.permits.receive,
+                STATE_QOS,
             ),
         ]
 
@@ -163,14 +227,20 @@ class CorridorCrossing:
             return CorridorObservation.UNKNOWN
         states = {}
         for row in message.observations:
-            if (row.corridor_id in states or row.robot_id != self.robot or not row.position_valid
-                    or row.meta.source_session_id != message.meta.source_session_id
-                    or row.meta.header.frame_id != 'map' or not self.observations.fresh(row.meta)):
+            if (
+                row.corridor_id in states
+                or row.robot_id != self.robot
+                or not row.position_valid
+                or row.meta.source_session_id != message.meta.source_session_id
+                or row.meta.header.frame_id != 'map'
+                or not self.observations.fresh(row.meta)
+            ):
                 return CorridorObservation.UNKNOWN
             states[row.corridor_id] = row.observation
         if set(states) != set(self.corridors) or any(
             value != CorridorObservation.OUTSIDE
-            for key, value in states.items() if key != self.corridor_id
+            for key, value in states.items()
+            if key != self.corridor_id
         ):
             return CorridorObservation.UNKNOWN
         return states[self.corridor_id]
@@ -190,20 +260,24 @@ class CorridorCrossing:
         return 'west' if x < west else 'east'
 
     def approach_observed(self):
-        """Report B3 approach proximity so a caller can stop before requesting a grant."""
+        """B3 접근 관측을 알려 호출자가 허가 요청 전에 정지할 수 있게 한다."""
         return self._observation() == CorridorObservation.APPROACHING
 
     def staged_after_cancel(self, execution_id):
-        """Bind the planned canceled approach to the next D1 crossing."""
+        """취소된 접근의 정지 실행 ID를 다음 D1 통로 주행에 연결한다."""
         if self.phase != 'entry' or not execution_id:
             raise ValueError('A staging stop must be bound before entry')
         self.staged_stop_id = execution_id
 
     def _owns(self, states):
         row = self._permit()
-        return (row is not None and row.state in states and row.owner_robot_id == self.robot
-                and row.active_grant_id == self.grant_id
-                and row.corridor_revision >= self.grant_revision)
+        return (
+            row is not None
+            and row.state in states
+            and row.owner_robot_id == self.robot
+            and row.active_grant_id == self.grant_id
+            and row.corridor_revision >= self.grant_revision
+        )
 
     def _service(self, client, request, ready):
         now = boottime()
@@ -233,12 +307,16 @@ class CorridorCrossing:
         self.phase = 'stopping' if self.phase == 'driving' else 'failed'
 
     def abort(self, reason):
-        """Cancel a dispatched crossing on the next poll and retain its grant."""
+        """다음 poll에서 진행 중인 통로를 정지시키고 grant 기록은 보존한다."""
         if self.phase not in ('released', 'failed', 'stopping'):
             self._fail(reason)
 
     def advance(self):
-        """Advance from current observations and leave failed crossings reserved."""
+        """현재 관측과 service 응답으로 상태를 한 단계 진행한다.
+
+        실패한 통로는 허가를 지운 뒤 새 주행으로 바꾸지 않고 실패 상태에 남겨,
+        재허가·재관측 없이 작업이 계속되는 안전 우회를 막는다.
+        """
         if self.phase in ('released', 'failed'):
             return self.phase
         if self.phase != 'stopping' and boottime() >= self.deadline:
@@ -251,7 +329,9 @@ class CorridorCrossing:
             self._fail('robot is at the opposite entrance')
         if self.phase == 'entry':
             request = RequestCorridorEntry.Request(
-                corridor_id=self.corridor_id, robot_id=self.robot, request_id=self.request_id,
+                corridor_id=self.corridor_id,
+                robot_id=self.robot,
+                request_id=self.request_id,
             )
             result = self._service(self.entry, request, side == self.entrance)
             if result and result.granted and result.grant_id and result.corridor_revision:
@@ -261,8 +341,11 @@ class CorridorCrossing:
                 self._retry(result.reason_code)
             elif result:
                 self._fail(result.reason_code or 'invalid corridor grant')
-        if self.phase == 'reserved' and side == self.entrance and self._owns(
-                (CorridorState.RESERVED,)):
+        if (
+            self.phase == 'reserved'
+            and side == self.entrance
+            and self._owns((CorridorState.RESERVED,))
+        ):
             self._start_navigation()
         if self.phase in ('driving', 'stopping'):
             self._drive(position)
@@ -273,15 +356,21 @@ class CorridorCrossing:
     def _start_navigation(self):
         x, y, yaw = self.target
         request = {
-            'execution_id': self.execution_id, 'assignment_id': self.assignment_id,
-            'assignment_generation': self.assignment_generation, 'x': x, 'y': y, 'yaw': yaw,
+            'execution_id': self.execution_id,
+            'assignment_id': self.assignment_id,
+            'assignment_generation': self.assignment_generation,
+            'x': x,
+            'y': y,
+            'yaw': yaw,
         }
         try:
             if self.staged_stop_id:
                 if not self.navigation.recovery_status(self.staged_stop_id)['drive_allowed']:
                     return
                 self.navigation.submit_corridor_crossing(
-                    **request, previous_execution_id=self.staged_stop_id, grant_id=self.grant_id,
+                    **request,
+                    previous_execution_id=self.staged_stop_id,
+                    grant_id=self.grant_id,
                     permit_current=lambda: self._owns((CorridorState.RESERVED,)),
                 )
             else:
@@ -298,8 +387,10 @@ class CorridorCrossing:
             valid_positions = (CorridorObservation.APPROACHING, CorridorObservation.INSIDE)
             if self.entered:
                 valid_positions += (CorridorObservation.OUTSIDE,)
-            if (not self._owns((CorridorState.RESERVED, CorridorState.OCCUPIED))
-                    or position not in valid_positions):
+            if (
+                not self._owns((CorridorState.RESERVED, CorridorState.OCCUPIED))
+                or position not in valid_positions
+            ):
                 self._fail('fresh corridor authority lost')
             self.entered |= position == CorridorObservation.INSIDE
         if self.phase == 'stopping':
@@ -315,12 +406,16 @@ class CorridorCrossing:
             self.phase = 'failed'
 
     def _exit(self, position):
-        ready = (position == CorridorObservation.OUTSIDE
-                 and self._side() == self.departure
-                 and self.navigation.stopped_after_arrival(self.execution_id))
+        ready = (
+            position == CorridorObservation.OUTSIDE
+            and self._side() == self.departure
+            and self.navigation.stopped_after_arrival(self.execution_id)
+        )
         request = ReleaseCorridor.Request(
-            corridor_id=self.corridor_id, robot_id=self.robot,
-            grant_id=self.grant_id, request_id=self.request_id,
+            corridor_id=self.corridor_id,
+            robot_id=self.robot,
+            grant_id=self.grant_id,
+            request_id=self.request_id,
         )
         result = self._service(self.release, request, ready)
         if result and result.accepted:

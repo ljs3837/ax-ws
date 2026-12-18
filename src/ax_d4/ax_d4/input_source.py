@@ -9,6 +9,7 @@ import time
 
 
 def to_d4_status(message):
+    """ROS RobotTaskStatus를 D4 계약 검증기가 읽는 사전으로 변환한다."""
     # 받은 데이터를 D4에서 읽을 수 있는 형태로 바꾼다.
     from rosidl_runtime_py.convert import message_to_ordereddict
 
@@ -16,11 +17,13 @@ def to_d4_status(message):
 
 
 def _received_boottime_s():
+    """수신 시각을 ROS sim time과 분리된 CLOCK_BOOTTIME 초로 반환한다."""
     # 데이터를 받은 시각을 초 단위로 확인한다.
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 def run(on_status):
+    """A3 상태 Topic을 구독하고 검증 callback에 상태와 수신 시각을 전달한다."""
     # 로봇 1·2의 작업 결과를 받기 위해 필요한 기능을 불러옴.
     import rclpy
     from ax_interfaces.msg import RobotTaskStatus
@@ -30,7 +33,10 @@ def run(on_status):
     from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 
     class D4Input(Node):
+        """A3 상태 Topic을 D4 검증 callback에 연결하는 내부 ROS 노드."""
+
         def __init__(self):
+            """로봇별 RobotTaskStatus subscription을 만들고 D4 입력 노드를 준비한다."""
             super().__init__(
                 "d4_a3_status_input",
                 parameter_overrides=[Parameter("use_sim_time", value=True)],
@@ -58,6 +64,7 @@ def run(on_status):
                 self.get_logger().info(f"A3 상태 수신 대기: {topic}")
 
         def receive(self, message, expected_robot_id):
+            """수신 로봇 ID를 확인한 뒤 D4 상태 callback에 검증 입력을 전달한다."""
             # 데이터를 받은 시각과 내용을 확인함.
             received_boottime_s = _received_boottime_s()
             status = to_d4_status(message)

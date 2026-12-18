@@ -1,4 +1,8 @@
-"""Verify protected-arm acceptance is gated by ActuationState Schema 2 metadata."""
+"""A4 보호 관절 수락이 ActuationState Schema 2 메타데이터로 제한되는지 검증한다.
+
+실제 관절을 움직이지 않고 ROS action 요청과 안전 상태를 확인하며, 필수
+메타데이터가 없거나 맞지 않으면 보호를 위해 요청을 거부하는 것이 통과 기준이다.
+"""
 import os
 from pathlib import Path
 import subprocess

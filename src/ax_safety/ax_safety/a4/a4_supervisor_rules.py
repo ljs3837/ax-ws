@@ -17,6 +17,7 @@ from typing import Dict, Iterable, Optional
 
 # ROS 시계 검증 결과. UNKNOWN은 아직 판단에 필요한 관찰 창이 채워지지 않은 상태다.
 class TimeState(str, Enum):
+    """ROS 시계의 진행·정지·역행·RTF 상태를 나타낸다."""
     UNKNOWN = "UNKNOWN"
     RUNNING = "RUNNING"
     PAUSED = "PAUSED"
@@ -26,6 +27,7 @@ class TimeState(str, Enum):
 
 # A4 감독기의 고장 감지, 정지 확인, 복구 검사를 표현하는 상태.
 class SupervisorState(str, Enum):
+    """A4 감독기의 정상·정지·복구·고장 잠금 상태를 나타낸다."""
     CLEAR = "CLEAR"
     SAFE_STOP_PENDING = "SAFE_STOP_PENDING"
     SAFE_STOP = "SAFE_STOP"
@@ -35,6 +37,7 @@ class SupervisorState(str, Enum):
 
 @dataclass(frozen=True)
 class ClockVerdict:
+    """시계 판정 상태와 측정 RTF 및 사유 코드를 함께 보관한다."""
     # ClockMonitor가 계산한 상태와 사람이 읽을 수 있는 원인 코드.
     state: TimeState
     measured_rtf: float = 0.0
@@ -50,6 +53,7 @@ class ClockMonitor:
 
     def __init__(self, window_s: float = 5.0, pause_s: float = 3.0,
                  min_rtf: float = 0.5, max_rtf: float = 1.5) -> None:
+        """시계 판정에 사용할 측정 창, 일시정지 시간, RTF 허용 범위를 설정한다."""
         self.window_s = window_s
         self.pause_s = pause_s
         self.min_rtf = min_rtf
@@ -69,6 +73,7 @@ class ClockMonitor:
         return self._verdict
 
     def _start_window(self, sample: tuple[float, float], verdict: ClockVerdict) -> ClockVerdict:
+        """새로운 시뮬레이션 시간 측정 창을 시작하고 초기 판정을 저장한다."""
         self._previous = self._window_start = sample
         self._last_progress_wall = sample[1]
         self._verdict = verdict
@@ -77,6 +82,7 @@ class ClockMonitor:
     def observe(self, sim_time: float, wall_time: float) -> ClockVerdict:
         """새 시계 표본을 검사하고 현재 TimeValidity 상태를 반환한다."""
         valid_wall = math.isfinite(wall_time)
+        # 시계 값이 없거나 유한하지 않으면 안전 허용에 사용하지 않고 UNKNOWN으로 둔다.
         if not math.isfinite(sim_time) or not valid_wall or sim_time <= 0:
             self._previous = self._window_start = None
             self._verdict = ClockVerdict(TimeState.UNKNOWN, reason="CLOCK_INVALID")
@@ -89,8 +95,10 @@ class ClockMonitor:
         if self._previous is None:
             return self._start_window(current, ClockVerdict(TimeState.UNKNOWN, reason="CLOCK_WARMUP"))
         previous_sim, previous_wall = self._previous
+        # 시간이 뒤로 가면 이전 측정 창을 계속 사용할 수 없으므로 재초기화한다.
         if wall_time < previous_wall:
             return self._start_window(current, ClockVerdict(TimeState.UNKNOWN, reason="WALL_CLOCK_REVERSED"))
+        # sim time 역행은 재생·시뮬레이션 상태가 불확실하다는 뜻이므로 주행을 허용하지 않는다.
         if sim_time < previous_sim:
             return self._start_window(current, ClockVerdict(TimeState.REVERSED, reason="CLOCK_REVERSED"))
 
@@ -111,6 +119,7 @@ class ClockMonitor:
 
         measured = (sim_time - self._window_start[0]) / window_wall if window_wall > 0 else 0.0
         self._window_start = current
+        # 측정 RTF가 허용 범위를 벗어나면 ROS 시간 기반 판정을 안전하게 사용할 수 없다.
         if not math.isfinite(measured) or not self.min_rtf <= measured <= self.max_rtf:
             self._verdict = ClockVerdict(TimeState.RTF_OUT_OF_RANGE, measured, "RTF_OUT_OF_RANGE")
         else:
@@ -120,18 +129,21 @@ class ClockMonitor:
 
 @dataclass
 class StreamStatus:
+    """센서·상태·heartbeat 입력의 최신 시각과 유효성을 보관한다."""
     # D2/D3/B3/B4 등 입력 스트림별 최신 수신 상태와 시각.
     last_time: Optional[float] = None
     valid: bool = False
     detail: str = ""
 
     def fresh(self, now: float, ttl_s: float) -> bool:
+        """입력 표본이 유효하고 허용 TTL 안에 있는지 반환한다."""
         # 마지막 유효 표본이 TTL 안에 있을 때만 신선한 입력으로 인정한다.
         return self.valid and self.last_time is not None and now - self.last_time <= ttl_s
 
 
 @dataclass
 class FaultRecord:
+    """A4 fault의 원인·발생 시각·정지 확인·복구 시도를 기록한다."""
     # 래치된 고장의 원인, 발생 시각, 정지 확인 및 복구 시도 정보.
     code: str
     detail: str
@@ -150,6 +162,7 @@ class RestartLedger:
     """
 
     def __init__(self, path: str = "") -> None:
+        """재시작 횟수 원장을 파일에서 읽거나 빈 상태로 초기화한다."""
         self.path = Path(path) if path else None
         self.counts: Dict[str, int] = {}
         if self.path and self.path.exists():
@@ -160,10 +173,12 @@ class RestartLedger:
                 self.counts = {}
 
     def count(self, key: str) -> int:
+        """로봇·프로세스 키의 누적 재시작 횟수를 반환한다."""
         # 저장된 재시작 횟수를 읽는다. 기록이 없으면 0회로 취급한다.
         return self.counts.get(key, 0)
 
     def record(self, key: str) -> int:
+        """재시작 횟수를 1회 증가시키고 설정된 파일 원장에 저장한다."""
         # 한 번의 재시작 시도를 원자적으로 저장하고 새 횟수를 반환한다.
         value = self.count(key) + 1
         self.counts[key] = value
@@ -177,6 +192,7 @@ class RestartLedger:
 
 @dataclass
 class SupervisorDecision:
+    """A4 감독기가 외부 노드에 전달할 상태와 차단 사유를 담는다."""
     # 한 번의 A4 판단을 노드가 진단·차단 출력으로 변환할 수 있는 결과 묶음.
     state: SupervisorState
     fault_code: str = ""
@@ -191,6 +207,7 @@ class SafetySupervisorRules:
     def __init__(self, robot_id: str, max_restart_attempts: int = 0,
                  ledger: Optional[RestartLedger] = None, stream_ttl_s: float = 0.5,
                  required_components: Optional[Iterable[str]] = None) -> None:
+        """A4 감독기의 로봇 ID·재시작 한도·입력 TTL·필수 heartbeat를 설정한다."""
         self.robot_id = robot_id
         self.max_restart_attempts = max(0, int(max_restart_attempts))
         self.ledger = ledger or RestartLedger()
@@ -253,21 +270,25 @@ class SafetySupervisorRules:
         self.update_stream(f"process:{component}", now, healthy)
 
     def update_actuation(self, now: float, valid: bool, stopped: bool) -> None:
+        """A4 ActuationState의 유효성과 실제 정지 여부를 감독 상태에 반영한다."""
         # ActuationState가 유효할 때만 실제 정지 확인값을 신뢰한다.
         self.update_stream("actuation_state", now, valid)
         self._actuation_valid = valid
         self._actuation_stopped = stopped if valid else False
 
     def update_safety(self, now: float, valid: bool, stop_required: bool = False) -> None:
+        """B4 SafetyState의 유효성과 정지 요구를 A4 차단 상태에 반영한다."""
         # B4 안전 상태의 유효성과 정지 요구 여부를 별도로 저장한다.
         self.update_stream("safety_state", now, valid, "STOP_REQUIRED" if stop_required else "")
         self._safety_valid = valid and not stop_required
 
     def set_local_task_active(self, active: bool) -> None:
+        """로컬 작업 진행 여부를 저장해 작업 중 fault 해제를 막는다."""
         # 로컬 작업 중에는 원인이 해소돼 보여도 fault 해제를 허용하지 않는다.
         self._local_task_active = active
 
     def update_clock(self, verdict: ClockVerdict) -> None:
+        """ClockMonitor의 최신 시계 판정을 안전 허용·복구 조건에 연결한다."""
         # ClockMonitor의 최신 판정을 복구 조건과 주행 안전 판단에 사용한다.
         self.time_verdict = verdict
 
@@ -313,8 +334,10 @@ class SafetySupervisorRules:
         blockers: list[str] = []
         if self.fault is None:
             return False, "CAUSE_ACTIVE", []
+        # 실제 정지 표본이 없으면 fault 해제 후 재구동되는 상황을 막는다.
         if not self._actuation_valid or not self._actuation_stopped:
             blockers.append("NOT_STOPPED")
+        # 정상적으로 진행 중인 ROS 시계가 아니면 복구 판정을 확정하지 않는다.
         if self.time_verdict.state is not TimeState.RUNNING:
             blockers.append("TIME_INVALID")
         if not root_cause_resolved or not self._safety_valid:
@@ -338,6 +361,7 @@ class SafetySupervisorRules:
         return True, "NONE", []
 
     def decision(self, now: float) -> SupervisorDecision:
+        """현재 fault·시계·ActuationState를 종합해 A4 차단 결정을 반환한다."""
         del now
         reasons = []
         if self.fault:

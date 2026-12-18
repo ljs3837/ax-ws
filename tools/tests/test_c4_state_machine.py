@@ -1,3 +1,9 @@
+"""C4 조작 실행 상태기의 lease·예산·재시도·취소 경계를 검증한다.
+
+시험은 명령을 실제 장치로 보내지 않고, 유효하지 않은 lease나 예산을
+승인하지 않으며 제한된 재시도와 안전한 취소 상태로 끝나는지를 확인한다.
+"""
+
 import sys
 import unittest
 from pathlib import Path

@@ -84,7 +84,8 @@ def test_trained_meta_without_xgboost(tmp_path, no_xgboost):
     training.train_pipeline(csv_path, tmp_path / 'm', catalog, filters=SYNTH_FILTERS)
 
     meta_path = tmp_path / 'm' / 'meta.json'
-    meta = json.loads(meta_path.read_text())
+    # Windows 기본 코드페이지와 무관하게 UTF-8 학습 메타를 읽는다.
+    meta = json.loads(meta_path.read_text(encoding='utf-8'))
     meta['model'].update({'status': 'TRAINED', 'file': md.MODEL_FILE, 'xgboost_version': '2.0.3'})
     meta_path.write_text(json.dumps(meta))
 

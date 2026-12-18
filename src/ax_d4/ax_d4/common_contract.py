@@ -45,6 +45,12 @@ ROBOT_IDS = ("robot_1", "robot_2", "robot_3", "robot_4")
 # 2. 메시지에 어떤 항목이 있는지 읽기
 # 입력: 메시지 이름 / 결과: 항목 이름과 종류
 def fields(message_type):
+    """ROS 메시지 schema에서 필드 이름과 타입을 읽어 반환한다.
+
+    입력은 `package/Message` 또는 기본 ax_interfaces 메시지 이름이다.
+    반환값은 필드명-타입 사전이며, D4 공통 계약 검증기가 메시지 구조를
+    동적으로 확인할 때 사용한다.
+    """
     if message_type in _STANDARD_FIELDS:
         return _STANDARD_FIELDS[message_type]
     # 메시지 종류에 따라 패키지와 이름을 구분함
@@ -75,6 +81,7 @@ def fields(message_type):
 # 3. 성공·실패 등에 정해진 번호 읽기
 # 입력: 메시지 이름 / 결과: 상태 이름과 번호
 def constants(message_type):
+    """메시지 정의 파일의 정수 상수를 이름-값 사전으로 읽는다."""
     result = {}
     for line in (SCHEMA / (message_type + ".msg")).read_text(encoding="utf-8").splitlines():
         line = line.split("#", 1)[0].strip()
@@ -93,9 +100,16 @@ OUTCOME_NAMES = {value: name for name, value in OUTCOMES.items()}
 # 4. 받은 데이터의 형식 검사
 # 입력: 받은 데이터, 메시지 이름 / 확인: 빠진 항목이나 잘못된 값
 def check_message(value, message_type="RobotTaskStatus", path="status"):
+    """메시지 구조·필수 필드·기본 타입·시간 범위를 검증한다.
+
+    입력은 JSON 형태의 사전과 메시지 타입명이다. 반환값은 없으며, 누락·추가
+    필드나 허용 범위를 벗어난 값이 있으면 ValueError를 발생시켜 D4가 해당
+    입력을 계약에 맞는 상태로 취급하지 못하게 한다.
+    """
     expected = fields(message_type)
    
     # 필요한 항목이 모두 들어왔는지 검사
+    # 필드가 빠지거나 예상하지 않은 필드가 섞이면 부분적으로만 검증하지 않는다.
     if not isinstance(value, dict) or set(value) != set(expected):
         raise ValueError(path + ": 필요한 항목이 빠졌거나 다른 항목이 들어왔어요")
 
@@ -117,6 +131,7 @@ def check_message(value, message_type="RobotTaskStatus", path="status"):
             unsigned = field_type.startswith("u")
             low = 0 if unsigned else -(2 ** (bits - 1))
             high = 2 ** bits - 1 if unsigned else 2 ** (bits - 1) - 1
+            # ROS 정수 범위를 벗어난 값은 메시지 직렬화 전에 계약 위반으로 거부한다.
             if type(item) is not int or not low <= item <= high:
                 raise ValueError(label + ": 숫자가 아니거나 허용된 범위를 벗어났어요")
         else:
@@ -125,6 +140,7 @@ def check_message(value, message_type="RobotTaskStatus", path="status"):
  
  
     # 시간값이 정상 범위인지 검사
+    # builtin_interfaces/Time의 nanosec는 1초 미만이어야 다음 sec와 일관된다.
     if message_type.rsplit("/", 1)[-1] == "Time":
         if value["nanosec"] >= 1_000_000_000:
             raise ValueError(path + ": 시간의 나노초 값이 너무 커요")
@@ -136,6 +152,7 @@ def check_message(value, message_type="RobotTaskStatus", path="status"):
 # 5. 작업 실행 번호 만들기
 # 입력: 처음 실행 번호, 작업 단계, 동작 종류, 시도 횟수
 def make_execution_id(root_execution_id, step_key, operation, attempt_index):
+    """작업 단계와 시도 번호로 계약에서 정한 결정적 execution ID를 만든다."""
     # 시도 횟수가 올바른 숫자인지 검사
     if type(attempt_index) is not int or not 0 <= attempt_index < 2**32:
         raise ValueError("시도 횟수는 0 이상의 정해진 범위 안 숫자여야 해요")
@@ -151,6 +168,7 @@ def make_execution_id(root_execution_id, step_key, operation, attempt_index):
 # 6. A3의 실행 결과 검사
 # 입력: A3가 돌려준 결과 / 확인: 결과 항목과 상태값
 def check_a3_action_result(result):
+    """A3 Action 결과의 필드 집합과 상태·적재·관측 결과를 검증한다."""
     # 이 결과 자체는 RobotTaskStatus 메시지가 아니다.
     # 결과가 항목별로 정리된 데이터인지 검사
     if not isinstance(result, dict):
@@ -198,6 +216,7 @@ def check_a3_action_result(result):
 
 
 def is_unassigned_mock_idle(status):
+    """실제 작업이 없는 모의 heartbeat인지 확인해 초기 상태를 허용한다."""
     """형식 검사 후 정확한 초기 모의 대기만 구분합니다. 배정·가용성 판단은 아닙니다."""
     meta = status['meta']
     # execution_id만 비어 있는 손상된 작업을 대기로 오해하지 않도록 전체 기본값을 비교합니다.
@@ -216,6 +235,11 @@ def is_unassigned_mock_idle(status):
 # 7. 로봇 작업 상태 전체 검사
 # 입력: 로봇 번호, 실행 번호, 작업 결과 등이 담긴 상태 정보
 def check_status(status):
+    """A3 RobotTaskStatus 전체 계약과 실행 ID·결과 일관성을 검증한다.
+
+    모의 유휴 상태를 제외한 입력은 robot ID, schema version, execution ID,
+    UUID 형식, team ID와 마지막 결과가 모두 계약에 맞아야 반환된다.
+    """
     check_message(status)
     execution = status["execution"]
  
@@ -237,6 +261,7 @@ def check_status(status):
     expected = make_execution_id(execution["root_execution_id"],
                                  execution["step_key"], execution["operation"],
                                  execution["attempt_index"])
+    # 실행 ID가 입력 필드에서 다시 계산한 값과 다르면 다른 작업으로 재사용될 수 있다.
     if execution["execution_id"] != expected:
         raise ValueError("받은 실행 번호가 계산한 번호와 달라요")
  

@@ -1,3 +1,5 @@
+// A4 인계 게이트가 신선한 동료 목록과 자기 배정 상태를 함께 확인하는지 검증한다.
+// 목록 누락·만료 또는 인계 중인 자기 배정은 안전을 위해 차단되어야 한다.
 #include "ax_safety/a4/safety_gate.hpp"
 
 #include <gtest/gtest.h>
