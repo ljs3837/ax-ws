@@ -1,0 +1,11 @@
+<root BTCPP_format="4" main_tree_to_execute="Handoff">
+  <BehaviorTree ID="Handoff">
+    <Sequence>
+      <HandoffSegment goal="{goal}" map_path="{global_segment}" local_path="{segment}"/>
+      <IsPathValid path="{global_segment}"/>
+      <FollowPath path="{segment}" controller_id="FollowWait" goal_checker_id="destination_goal_checker"
+                  progress_checker_id="wait_correction_progress"/>
+      <HandoffSegment goal="{goal}" verify="true"/>
+    </Sequence>
+  </BehaviorTree>
+</root>

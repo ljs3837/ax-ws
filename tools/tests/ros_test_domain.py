@@ -14,6 +14,7 @@
 #   names = conflicting_nodes(domain, SUPERVISOR_NAMES)    # 비어 있지 않으면 conflict_message로 실패
 #   services = conflicting_services(domain, r'^/ax/[^/]+/executor/')  # 계약 경로 서비스·Action이 이미 있는지
 import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -37,6 +38,7 @@ LOCK_DIR = Path(tempfile.gettempdir()) / 'ax_test_domains'
 # 그래프 검사: 지정 domain에서 이름 패턴에 맞는 노드(mode nodes) 또는 서비스(mode services, Action 내부 서비스 포함)를
 # 최대 wait_s 동안 찾는다(로컬 탐색에 0.2~2.7 s 걸린 사례가 있음). 찾으면 바로 끝내고 한 줄에 하나씩 출력한다.
 GRAPH_PROBE = '''
+import json
 import re
 import sys
 import time
@@ -60,9 +62,9 @@ while time.monotonic() < end and not found:
 
     found = [name for name in names if pattern.match(name)]
 
-print("\\n".join(found))
 node.destroy_node()
 rclpy.shutdown()
+print("AX_TEST_GRAPH=" + json.dumps(found))
 '''
 
 
@@ -145,10 +147,13 @@ def release(lock):
 # 지정 domain에서 그래프를 탐색해 패턴에 맞는 이름을 돌려준다(mode: nodes 또는 services).
 def probe_graph(domain, pattern, wait_s, mode):
     env = dict(os.environ, ROS_DOMAIN_ID=str(domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST')
-    output = subprocess.run([sys.executable, '-c', GRAPH_PROBE, pattern, str(wait_s), mode], env=env,
-                            capture_output=True, text=True, timeout=wait_s + 30).stdout
-
-    return sorted(set(output.split()))
+    result = subprocess.run([sys.executable, '-c', GRAPH_PROBE, pattern, str(wait_s), mode], env=env,
+                            capture_output=True, text=True, timeout=wait_s + 30)
+    marker = 'AX_TEST_GRAPH='
+    replies = [line[len(marker):] for line in result.stdout.splitlines() if line.startswith(marker)]
+    if result.returncode or len(replies) != 1:
+        raise RuntimeError(f'ROS graph probe failed in domain {domain}: {result.stderr.strip() or result.stdout.strip()}')
+    return sorted(set(json.loads(replies[0])))
 
 
 # 지정 domain에서 보이는 노드 중 이름 패턴(정규식 문자열)에 맞는 것을 돌려준다.

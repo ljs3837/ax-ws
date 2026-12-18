@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import sqlite3
@@ -14,9 +15,9 @@ from tempfile import gettempdir, mkdtemp
 import time
 from uuid import uuid4
 
-
 REPOSITORY = Path(__file__).resolve().parents[1]
 WORKFLOWS = ('intake-preview', 'intake-prepare', 'intake-qualify', 'intake-transport')
+TEAM_DOMAINS = range(141, 232)
 
 
 def _qualification_arguments(directory, options):
@@ -115,11 +116,14 @@ def _domain_is_in_use(domain):
 
 
 @contextmanager
-def choose_domain():
+def choose_domain(probe, domain_id=None):
     directory = Path(gettempdir()) / 'ax_team_domains'
     directory.mkdir(exist_ok=True)
-    domains = list(range(141, 232))
+    if domain_id is not None and domain_id not in TEAM_DOMAINS:
+        raise ValueError('A team Gazebo domain must be in 141–231')
+    domains = list(TEAM_DOMAINS) if domain_id is None else [domain_id]
     pivot = os.getpid() % len(domains)
+    rejected = []
     for domain in domains[pivot:] + domains[:pivot]:
         with (directory / f'{domain}.lock').open('ab') as lock:
             try:
@@ -128,9 +132,29 @@ def choose_domain():
                 continue
             if _domain_is_in_use(domain):
                 continue
+            reason = probe(domain)
+            if reason:
+                rejected.append(f'{domain}: {reason}')
+                if len(rejected) == 8:
+                    break
+                continue
             yield domain
             return
-    raise RuntimeError('No isolated team ROS domain is available')
+    details = '\n' + '\n'.join(rejected) if rejected else ''
+    raise RuntimeError('No isolated team ROS domain is available' + details)
+
+
+def discovery_probe_result(stdout, pid):
+    own_node = f'/_ros2cli_{pid}'
+    for line in stdout.splitlines():
+        line = re.sub(r'\x1b\[[0-9;]*m', '', line).strip()
+        if not line or line == own_node:
+            continue
+        if line.startswith('/'):
+            return 'existing ROS nodes were discovered'
+        if 'RTPS_TRANSPORT_SHM' not in line or 'open_and_lock_file failed' not in line:
+            return line
+    return ''
 
 
 def finish(process):
@@ -146,7 +170,9 @@ def finish(process):
         break
 
 
-def run(directory, launch_arguments, workflow=None):
+def run(directory, launch_arguments, workflow=None, domain_id=None, middleware='rmw_fastrtps_cpp'):
+    from gazebo_session_environment import FAST, configure_transport
+
     if any(':=' not in arg or not arg.split(':=', 1)[0] for arg in launch_arguments):
         raise ValueError('Launch arguments must use name:=value')
     overrides = dict(arg.split(':=', 1) for arg in launch_arguments)
@@ -163,7 +189,6 @@ def run(directory, launch_arguments, workflow=None):
                  'ROS_SECURITY_KEYSTORE', 'ROS_SECURITY_ENABLE', 'ROS_SECURITY_STRATEGY',
                  'ROS_SECURITY_ENCLAVE_OVERRIDE'):
         env.pop(name, None)
-    profile = REPOSITORY / 'src/ax_description/config/fastdds_localhost_4robots.xml'
     with ExitStack() as scope:
         state_lock = scope.enter_context((directory / '.gazebo-team.lock').open('ab'))
         try:
@@ -171,27 +196,41 @@ def run(directory, launch_arguments, workflow=None):
         except BlockingIOError as exc:
             raise RuntimeError(f'The team ledgers are active in another session: {directory}') from exc
         overrides = workflow_arguments(workflow, directory, overrides)
-        domain = scope.enter_context(choose_domain())
-        env.update(ROS_DOMAIN_ID=str(domain), GZ_PARTITION=f'ax_team_{uuid4().hex}',
-                   ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST', RMW_IMPLEMENTATION='rmw_fastrtps_cpp',
-                   FASTRTPS_DEFAULT_PROFILES_FILE=str(profile), ROS_HOME=str(session_dir / 'ros'))
-        probe = subprocess.run(['ros2', 'node', 'list', '--no-daemon', '--spin-time', '2'],
-                               cwd=REPOSITORY, env=env, capture_output=True, text=True, timeout=15)
-        if probe.returncode or probe.stdout.strip():
-            raise RuntimeError(f'ROS domain {domain} is unavailable for an isolated session')
-        env['ROS_AUTOMATIC_DISCOVERY_RANGE'] = 'SYSTEM_DEFAULT'
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as socket_probe:
-            socket_probe.bind(('127.0.0.1', 0))
-            port = socket_probe.getsockname()[1]
-        server_log = scope.enter_context((session_dir / 'discovery.log').open('w', encoding='utf-8'))
-        discovery = subprocess.Popen(['fast-discovery-server', '-i', '0', '-l', '127.0.0.1',
-                                      '-p', str(port)], env=env, stdout=server_log,
-                                     stderr=subprocess.STDOUT, start_new_session=True)
-        scope.callback(finish, discovery)
-        time.sleep(.3)
-        if discovery.poll() is not None:
-            raise RuntimeError(f'Local DDS discovery server failed; see {server_log.name}')
-        env['ROS_DISCOVERY_SERVER'] = f'127.0.0.1:{port}'
+        # The installed DDS profile already restricts discovery to loopback.
+        # LOCALHOST would add RMW's default shared-memory transport on top of it.
+        configure_transport(env, middleware)
+        env.update(GZ_PARTITION=f'ax_team_{uuid4().hex}', ROS_HOME=str(session_dir / 'ros'))
+
+        def probe_domain(domain):
+            with subprocess.Popen(['ros2', 'node', 'list', '--no-daemon', '--all', '--spin-time', '2'],
+                                  cwd=REPOSITORY, env={**env, 'ROS_DOMAIN_ID': str(domain)},
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+                try:
+                    stdout, stderr = process.communicate(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+                    return 'ROS discovery probe timed out'
+                if process.returncode:
+                    return stderr.strip() or f'ROS probe exited with status {process.returncode}'
+                return discovery_probe_result(stdout, process.pid)
+
+        domain = scope.enter_context(choose_domain(probe_domain, domain_id))
+        env['ROS_DOMAIN_ID'] = str(domain)
+        discovery = None
+        if middleware == FAST and not overrides.get('agent_keystore'):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as socket_probe:
+                socket_probe.bind(('127.0.0.1', 0))
+                port = socket_probe.getsockname()[1]
+            server_log = scope.enter_context((session_dir / 'discovery.log').open('w', encoding='utf-8'))
+            discovery = subprocess.Popen(['fast-discovery-server', '-i', '0', '-l', '127.0.0.1',
+                                          '-p', str(port)], env=env, stdout=server_log,
+                                         stderr=subprocess.STDOUT, start_new_session=True)
+            scope.callback(finish, discovery)
+            time.sleep(.3)
+            if discovery.poll() is not None:
+                raise RuntimeError(f'Local DDS discovery server failed; see {server_log.name}')
+            env['ROS_DISCOVERY_SERVER'] = f'127.0.0.1:{port}'
         cmd = ['ros2', 'launch', str(REPOSITORY / 'tools/team_simulation.launch.py'),
                f'state_dir:={directory}']
         if 'auto_gazebo_profiles' not in overrides:
@@ -201,8 +240,8 @@ def run(directory, launch_arguments, workflow=None):
             default_profiles = str(bool(weights and weights != 'off' and Path(weights).is_file())).lower()
             cmd.append(f'auto_gazebo_profiles:={default_profiles}')
         cmd.extend(f'{key}:={value}' for key, value in overrides.items())
-        manifest = {'domain': domain, 'gazebo_partition': env['GZ_PARTITION'],
-                    'discovery': env['ROS_DISCOVERY_SERVER'], 'command': cmd, 'workflow': workflow}
+        manifest = {'domain': domain, 'gazebo_partition': env['GZ_PARTITION'], 'middleware': middleware,
+                    'discovery': env.get('ROS_DISCOVERY_SERVER'), 'command': cmd, 'workflow': workflow}
         (session_dir / 'session.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
                                                  encoding='utf-8')
         print(f'Gazebo session {domain} | {session_dir}', flush=True)
@@ -218,7 +257,7 @@ def run(directory, launch_arguments, workflow=None):
                         return exit_code
                     outcome = qualification.outcome() or 'LAUNCH_EXITED'
                 except subprocess.TimeoutExpired:
-                    if discovery.poll() is not None:
+                    if discovery is not None and discovery.poll() is not None:
                         raise RuntimeError(f'Local DDS discovery server stopped; see {server_log.name}')
                     outcome = qualification.outcome() if qualification is not None else ''
                     if not outcome:
@@ -236,12 +275,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state-dir', type=Path, help='Directory for the ledgers and launch records')
     parser.add_argument('--workflow', choices=WORKFLOWS)
+    parser.add_argument('--middleware', choices=('rmw_fastrtps_cpp', 'rmw_cyclonedds_cpp'),
+                        default='rmw_fastrtps_cpp')
+    parser.add_argument('--domain-id', type=int, help='Use an isolated domain matching a signed SROS2 keystore')
     parser.add_argument('args', nargs='*', help='Arguments passed to the ROS launch')
     args = parser.parse_args()
     if args.workflow in ('intake-prepare', 'intake-qualify', 'intake-transport') and args.state_dir is None:
         parser.error('This intake workflow requires an explicit --state-dir')
     directory = args.state_dir.expanduser().resolve() if args.state_dir else Path(mkdtemp(prefix='ax-team-'))
-    return run(directory, args.args, workflow=args.workflow)
+    return run(directory, args.args, workflow=args.workflow, domain_id=args.domain_id, middleware=args.middleware)
 
 
 if __name__ == '__main__':

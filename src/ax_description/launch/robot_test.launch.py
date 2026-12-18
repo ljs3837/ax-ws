@@ -245,13 +245,28 @@ def setup(context):
     source_world = world
     spawn_positions = (DEFAULT_SPAWN_POSITIONS if test_fixture_world else
                        WORLD_SPAWN_POSITIONS.get(selected_world, DEFAULT_SPAWN_POSITIONS))
+    robot_id_selection = LaunchConfiguration('robot_ids').perform(context)
+    selected_indices = ([int(value.removeprefix('robot_')) - 1 for value in robot_id_selection.split(',')]
+                        if robot_id_selection else list(range(robot_count)))
+    if len(selected_indices) != len(set(selected_indices)) or any(index not in range(4) for index in selected_indices):
+        raise ValueError('robot_ids must be unique robot_1 through robot_4')
+    robot_ids = [f'robot_{index + 1}' for index in selected_indices]
+    spawn_poses = dict(zip(robot_ids, [(*spawn_positions[index], 0.) for index in selected_indices]))
+    overrides = json.loads(LaunchConfiguration('robot_spawn_poses').perform(context))
+    if not isinstance(overrides, dict) or any(
+            robot not in spawn_poses or not isinstance(pose, list) or len(pose) != 3
+            or any(type(value) not in (int, float) or not math.isfinite(value) for value in pose)
+            for robot, pose in overrides.items()):
+        raise ValueError('robot_spawn_poses requires active robot IDs with finite world [x, y, yaw] coordinates')
+    spawn_poses.update(overrides)
     stage_sample = None
     fixture = {}
     if LaunchConfiguration('stage_receipt_sample').perform(context) == 'true':
         if test_fixture_world or selected_world != 'planned/ax_warehouse.world':
             raise ValueError('Receipt staging requires the stock textured warehouse')
         receipt = _module_from_launch_share(package_share, 'warehouse_receipt_fixture')
-        protected = [*spawn_positions, *((x, y) for _, x, y in CHARGING_PADS)]
+        robot_points = [pose[:2] for pose in spawn_poses.values()] if overrides else spawn_positions
+        protected = [*robot_points, *((x, y) for _, x, y in CHARGING_PADS)]
         fixture['source_world_sha256'] = hashlib.sha256(world.read_bytes()).hexdigest()
         targets = json.loads(LaunchConfiguration('receipt_sample_layout').perform(context)) or None
 
@@ -301,14 +316,10 @@ def setup(context):
         all_bridges.clear()
         actions.append(Node(package='ax_description', executable='sim_clock_bridge',
                             parameters=[{'max_publish_hz': rate}], output='screen'))
-    robot_id_selection = LaunchConfiguration('robot_ids').perform(context)
-    selected_indices = [int(value.removeprefix('robot_')) - 1 for value in robot_id_selection.split(',')] if robot_id_selection else list(range(robot_count))
-    if len(selected_indices) != len(set(selected_indices)) or any(robot_index not in range(4) for robot_index in selected_indices):
-        raise ValueError('robot_ids must be unique robot_1 through robot_4')
     initial_arm_file = LaunchConfiguration('arm_spawn_profiles_file').perform(context)
     if initial_arm_file and not control:
         raise ValueError('Initial arm profiles require Gazebo ros2_control')
-    initial_arms = arm_spawn_profiles(initial_arm_file, [f'robot_{index + 1}' for index in selected_indices])
+    initial_arms = arm_spawn_profiles(initial_arm_file, robot_ids)
     for robot_index in selected_indices:
         robot_id = 'robot_' + str(robot_index + 1)
         manipulator = ROBOT_ROLES[robot_id] == 'MANIPULATOR'
@@ -342,10 +353,11 @@ def setup(context):
             namespace=robot_namespace, parameters=[{'robot_description': robot_description, 'use_sim_time': True,
                                       'frame_prefix': robot_id + '/'}],
             remappings=[('tf', '/tf'), ('tf_static', '/tf_static')], output='screen'))
-        spawn_x, spawn_y = spawn_positions[robot_index]
+        spawn_x, spawn_y, spawn_yaw = spawn_poses[robot_id]
         spawn_robot = Node(package='ros_gz_sim', executable='create',
             arguments=['-name', robot_id, '-topic', robot_namespace + '/robot_description',
-                       '-x', str(spawn_x), '-y', str(spawn_y), '-z', '.42' if manipulator else '.30'],
+                       '-x', str(spawn_x), '-y', str(spawn_y), '-z', '.42' if manipulator else '.30',
+                       '-Y', str(spawn_yaw)],
             output='screen')
         actions.append(spawn_robot)
         if station_xy and not shared_battery:
@@ -364,7 +376,6 @@ def setup(context):
             actions.append(Node(package='ax_description', executable='tof_range.py', namespace=robot_namespace,
                 parameters=[{'use_sim_time': True, 'frame_id': robot_id + '/tool_tof_link',
                              'input_topic': 'sensors/' + ('epick_tof' if tool == 'epick' else 'suction_tof') + '/scan'}], output='screen'))
-    robot_ids = [f'robot_{index + 1}' for index in selected_indices]
     if station_xy and shared_battery:
         actions.append(Node(package='ax_description', executable='sim_battery.py', namespace='/ax',
                             parameters=[{'use_sim_time': True, 'robot_ids_csv': ','.join(robot_ids),
@@ -386,7 +397,7 @@ def setup(context):
                 'world_sha256': hashlib.sha256(world.read_bytes()).hexdigest(),
                 'bridge_count': len(all_bridges) + len(camera_bridges),
                 'separate_camera_bridge_count': len(camera_bridges), 'receipt_fixture': fixture,
-                'initial_arm_positions': initial_arms,
+                'initial_arm_positions': initial_arms, 'robot_spawn_poses': spawn_poses,
                 'shared_sim_battery': bool(station_xy and shared_battery),
                 'sensors': {'enabled': sensors_enabled, 'camera_width': int(camera_width),
                             'camera_rate_hz': camera_rate, 'lidar_rate_hz': lidar_rate,
@@ -414,6 +425,8 @@ def generate_launch_description():
                               description='Stock receipt sample IDs and world x, y, yaw'),
         DeclareLaunchArgument('arm_spawn_profiles_file', default_value='',
                               description='Approved joint positions for Gazebo startup'),
+        DeclareLaunchArgument('robot_spawn_poses', default_value='{}',
+                              description='Optional active robot IDs mapped to Gazebo world [x, y, yaw]'),
         DeclareLaunchArgument('simulation_manifest_file', default_value='',
                               description='Optional new file for the effective simulation settings'),
         DeclareLaunchArgument('robots', default_value='2', choices=['1', '2', '4']),

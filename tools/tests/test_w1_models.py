@@ -3,10 +3,12 @@
 import importlib.util
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -44,6 +46,71 @@ def model(file, robot_id='robot_1'):
 
 
 class Models(unittest.TestCase):
+    def test_gazebo_plant_startup_permissions_keep_agent_permissions_scoped(self):
+        security = module(ROOT / 'tools/provision_team_agent_security.py', 'team_sim_policy_test')
+        policy = security.make_policy(['robot_1', 'robot_2'], include_plant=True)
+        plant = policy.find(".//enclave[@path='/ax/gazebo_plant']")
+        central = policy.find(".//enclave[@path='/ax/team_sim/central']")
+        self.assertIn('bond', [entry.text for entry in plant.findall('.//topics/topic')])
+        self.assertIn('launch_ros_*/describe_parameters',
+                      [entry.text for entry in plant.findall(".//services[@reply='ALLOW']/service")])
+        self.assertEqual(central.findall('.//actions'), [])
+        self.assertNotIn('ax/fleet/safe_stop/request',
+                         [entry.text for entry in central.findall('.//services/service')])
+
+    def test_gazebo_direct_session_clears_inherited_discovery_server(self):
+        environment = module(ROOT / 'tools/gazebo_session_environment.py', 'team_sim_env_test')
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'ROS_DISCOVERY_SERVER': 'old'}):
+            manifest = Path(directory) / 'session.json'
+            session = {'domain': 225, 'discovery': None, 'gazebo_partition': 'ax_team_' + '1' * 32}
+            manifest.write_text(json.dumps(session), encoding='utf-8')
+            environment.use_session(manifest)
+            self.assertNotIn('ROS_DISCOVERY_SERVER', os.environ)
+            self.assertEqual(os.environ['ROS_DOMAIN_ID'], '225')
+
+            session['discovery'] = '127.0.0.1:12000'
+            manifest.write_text(json.dumps(session), encoding='utf-8')
+            environment.use_session(manifest)
+            self.assertEqual(os.environ['ROS_DISCOVERY_SERVER'], '127.0.0.1:12000')
+
+    def test_gazebo_session_skips_domains_rejected_by_discovery(self):
+        session = module(ROOT / 'tools/run_gazebo_team_session.py', 'team_sim_domain_test')
+        own_probe = ('\033[31m[RTPS_TRANSPORT_SHM Error] open_and_lock_file failed\033[0m\n'
+                     '/_ros2cli_123\n')
+        self.assertEqual(session.discovery_probe_result(own_probe, 123), '')
+        self.assertEqual(session.discovery_probe_result(own_probe + '/_other\n', 123),
+                         'existing ROS nodes were discovered')
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(session, 'gettempdir', return_value=directory), \
+                patch.object(session, '_domain_is_in_use', return_value=False), \
+                patch.object(session.os, 'getpid', return_value=0):
+            examined = []
+
+            def probe(domain):
+                examined.append(domain)
+                return 'another ROS participant' if domain == 141 else ''
+
+            with session.choose_domain(probe) as domain:
+                self.assertEqual(domain, 142)
+                self.assertEqual(examined, [141, 142])
+            with session.choose_domain(probe, 150) as domain:
+                self.assertEqual(domain, 150)
+            with self.assertRaisesRegex(RuntimeError, '141: another ROS participant'):
+                with session.choose_domain(probe, 141):
+                    self.fail('Occupied fixed domain was accepted')
+
+    def test_team_gazebo_spawn_converts_map_pose_to_world_pose(self):
+        launch = module(ROOT / 'tools/team_simulation.launch.py', 'team_sim_gazebo_spawn_test')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'map.yaml'
+            path.with_name('map_info.yaml').write_text(
+                'map_revision: 3\nT_world_map:\n  initial: {x_m: -6.8, y_m: 2, yaw_rad: 1.5707963267948966}\n',
+                encoding='utf-8')
+            result = launch.gazebo_world_spawn_poses(path, {'robot_2': (2., 1., -.5)}, '3')
+            np.testing.assert_allclose(result['robot_2'], [-7.8, 4., math.pi / 2 - .5])
+            with self.assertRaisesRegex(ValueError, 'matching map metadata'):
+                launch.gazebo_world_spawn_poses(path, {'robot_2': (2., 1., -.5)}, '2')
+
     def test_wheel_quadrants_axes_and_controller_sides(self):
         from scipy.spatial.transform import Rotation
         for filename, manipulator in [('ax.urdf.xacro', True), ('ax_2.urdf.xacro', False)]:

@@ -746,6 +746,24 @@ def test_result_timeout_is_uncertain_without_resend():
     assert len(flow.intents) == count
 
 
+def test_compound_manipulation_timeout_preserves_default_and_fails_closed():
+    flow = Flow()
+    run_until(flow, 'src_lock')
+    flow.send_all()
+    flow.wait(61.0)
+    default = apply_event(flow.state, Tick(), flow.now())
+    assert 'RESULT_TIMEOUT' in default.next_state.inhibit
+    limits = replace(gm_limits(), manipulation_result_timeout_s=100.)
+    pending = apply_event(flow.state, Tick(), flow.now(), limits)
+    assert pending.next_state.steps['load_pick_and_stow'].status in INFLIGHT_STATUSES
+    assert 'RESULT_TIMEOUT' not in pending.next_state.inhibit
+    flow.wait(40.0)
+    expired = apply_event(pending.next_state, Tick(), flow.now(), limits)
+    assert expired.next_state.steps['load_pick_and_stow'].status == 'UNCERTAIN'
+    assert 'RESULT_TIMEOUT' in expired.next_state.inhibit
+    assert expired.effects == ()
+
+
 # 전송 실패: 불확실이면 UNCERTAIN, 확실한 미전송이면 NOT_SENT. 모두 재전송 없음
 @pytest.mark.parametrize('uncertain,status,reason', [
     (True, 'UNCERTAIN', 'DISPATCH_UNCERTAIN'),

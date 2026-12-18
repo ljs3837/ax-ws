@@ -54,6 +54,10 @@ class FakeLeaseClient:
         self.response = response
         self.requests = []
         self.futures = []
+        self.removed = []
+
+    def remove_pending_request(self, future):
+        self.removed.append(future)
 
     def service_is_ready(self):
         return self.ready
@@ -76,6 +80,7 @@ class FakeNode:
 def lease_reply(allowed, reason='', valid_for_s=2.0):
     reply = CheckCommandLease.Response()
     reply.allowed = allowed
+    reply.accept_record_id = 'test-accept-1' if allowed else ''
     reply.reason_code = reason
     reply.valid_for_s = valid_for_s
 
@@ -129,6 +134,12 @@ class LeaseReasonTest(unittest.TestCase):
         self.assertLess(elapsed, TOOL.LEASE_TIMEOUT_SECONDS + 0.5)
         self.assertEqual(len(client.requests), 1)
         self.assertTrue(client.futures[0].cancelled)
+        self.assertEqual(client.removed, client.futures)
+
+    def test_allowed_without_record_is_rejected(self):
+        reply = lease_reply(True)
+        reply.accept_record_id = ''
+        self.assertEqual(check(FakeLeaseClient(response=reply)), (False, 'A3_RECORD_FAILED'))
 
     # A3 거절 사유는 그대로 전달한다(A3가 실제로 LEASE_EXPIRED를 준 경우도 그대로)
     def test_rejection_passes_reason(self):

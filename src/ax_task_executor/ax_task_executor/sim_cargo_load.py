@@ -4,6 +4,7 @@
 판정의 대체가 아니다. 유효한 pose·contact·TF가 모두 맞을 때만 상태를 신뢰한다.
 """
 
+from collections import deque
 from itertools import product
 import json
 import math
@@ -70,6 +71,22 @@ def clear_of_deck(lower, upper):
     return bool(np.any(lower[:2] > 0.36) or np.any(upper[:2] < -0.36) or upper[2] < -0.02)
 
 
+def due_sample(history, now_ns):
+    """Use original measurement and receipt times, never a future observation."""
+    if not history or history[-1][0] > now_ns + 50_000_000:
+        return None
+    return next((sample for sample in reversed(history) if 0 < sample[0] <= now_ns), None)
+
+
+def record_sample(history, stamp, received, data, identity):
+    # Discard old evidence on a clock discontinuity, a missing entity or a
+    # contact transition, including a release followed by another contact.
+    if history and (stamp < history[-1][0] or identity != history[-1][3]):
+        history.clear()
+    if not history or stamp != history[-1][0]:
+        history.append((stamp, received, data, identity))
+
+
 class SimCargoLoad(Node):
     """Gazebo 관측을 읽어 시험용 적재 상태 Topic을 발행한다."""
 
@@ -89,7 +106,8 @@ class SimCargoLoad(Node):
         self.session, self.revision, self.previous = uuid4().hex, 0, None
         self.last_ros_ns = 0
         self.lock = Lock()
-        self.tasks = self.poses = self.contacts = None
+        self.tasks = None
+        self.poses, self.contacts = deque(maxlen=32), deque(maxlen=8)
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -113,7 +131,8 @@ class SimCargoLoad(Node):
             if pose.name == self.robot or pose.name in self.geometry:
                 poses[pose.name] = pose if pose.name not in poses else None
         with self.lock:
-            self.poses = (stamp_ns(message.header.stamp), monotonic(), poses)
+            present = frozenset(name for name, pose in poses.items() if pose is not None)
+            record_sample(self.poses, stamp_ns(message.header.stamp), monotonic(), poses, present)
 
     def observe_contacts(self, message):
         objects = set()
@@ -123,16 +142,21 @@ class SimCargoLoad(Node):
                 if deck.startswith(self.robot + '::') and 'cargo_contact_collision' in deck:
                     objects.add(box.split('::', 1)[0])
         with self.lock:
-            self.contacts = (stamp_ns(message.header.stamp), monotonic(), objects)
+            record_sample(self.contacts, stamp_ns(message.header.stamp), monotonic(), objects, objects)
 
     def publish_state(self):
-        ros = self.get_clock().now()
-        wall = monotonic()
         with self.lock:
+            ros = self.get_clock().now()
+            wall = monotonic()
             if ros.nanoseconds < self.last_ros_ns:
                 self.session, self.revision, self.previous = uuid4().hex, 0, None
-                self.tasks = self.poses = self.contacts = None
-            tasks, poses, contacts = self.tasks, self.poses, self.contacts
+                self.tasks = None
+                self.poses.clear()
+                self.contacts.clear()
+            tasks = self.tasks
+            poses = due_sample(self.poses, ros.nanoseconds)
+            contacts = due_sample(self.contacts, ros.nanoseconds)
+            pending_contact = bool(self.contacts and self.contacts[-1][2] and contacts is None)
         self.last_ros_ns = ros.nanoseconds
         message = LoadState(robot_id=self.robot)
         if tasks is not None:
@@ -149,10 +173,10 @@ class SimCargoLoad(Node):
                 if len(active) == 1:
                     message.object_id = active[0].object_id
         if message.object_id in self.geometry and poses is not None:
-            state_stamp, state_received, entities = poses
+            state_stamp, state_received, entities, _ = poses
             touching = None
             if contacts is not None:
-                contact_stamp, contact_received, labels = contacts
+                contact_stamp, contact_received, labels, _ = contacts
                 if (0 <= wall - contact_received < 0.5
                         and 0 < contact_stamp <= ros.nanoseconds
                         and abs(state_stamp - contact_stamp) <= 100_000_000):
@@ -172,7 +196,7 @@ class SimCargoLoad(Node):
                     if message.contact and message.in_zone:
                         message.state = LoadState.STOWED
                         message.source = LoadState.SOURCE_COMBINED
-                    elif (self.complete_geometry and not touching
+                    elif (self.complete_geometry and not touching and not pending_contact
                           and all(entities.get(name) is not None and clear_of_deck(
                               *cargo_bounds(entities[self.robot], entities[name], size, cargo))
                                   for name, size in self.geometry.items())):

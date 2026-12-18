@@ -305,6 +305,7 @@ class LiveDevNode(Node):
         nav_timeout = declare('navigation_result_timeout_s',
                               EngineLimits().navigation_result_timeout_s).value
         transporter_first = declare('transporter_first_at_destination', False).value
+        manipulation_timeout = declare('manipulation_result_timeout_s', EngineLimits().result_timeout_s).value
         if transporter_first and not (self.get_parameter('use_sim_time').value and a3_goal_inputs_file):
             raise ConfigError('Sequential approach requires simulated time and live load evidence')
         self.stats_file = declare('stats_file', '').value
@@ -315,6 +316,7 @@ class LiveDevNode(Node):
             {'poll_period_s': (poll, 0.02, 1.0), 'tick_period_s': (tick, 0.1, 10.0),
              'diag_period_s': (diag, 1.0, 600.0), 'start_timeout_s': (start_timeout, 1.0, 600.0),
              'reconcile_timeout_s': (reconcile_timeout, 0.5, 600.0),
+             'manipulation_result_timeout_s': (manipulation_timeout, 60.0, 180.0),
              'navigation_result_timeout_s': (nav_timeout, 30.0, 1200.0)},
             real_a3=bool(a3_goal_inputs_file), real_arm=bool(arm_profiles_file),
             real_placement=bool(placement_file))
@@ -398,6 +400,7 @@ class LiveDevNode(Node):
                                     dispatch_blocker=self._d4_hold_reason if self.hold_input is not None else None,
                                     limits=EngineLimits(
                                         navigation_result_timeout_s=float(nav_timeout),
+                                        manipulation_result_timeout_s=float(manipulation_timeout),
                                         transporter_first_at_destination=transporter_first))
         self.mock = (MockCounterpart(self.runtime, self.local, None, self._engine_clock,
                                      live_kinds=live_kinds) if self.a3 is None else None)

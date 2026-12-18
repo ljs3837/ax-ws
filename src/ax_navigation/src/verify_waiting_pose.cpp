@@ -13,6 +13,8 @@
 #include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "std_srvs/srv/empty.hpp"
+#include "nav_msgs/msg/path.hpp"
+#include "tf2_ros/buffer.hpp"
 
 namespace ax_navigation
 {
@@ -259,10 +261,77 @@ private:
   std::optional<int64_t> request_id_;
   unsigned int update_count_{0};
 };
+// Isolated parallel-deck transfer. Check the same straight segment in the
+// global costmap and track it in local odometry without grid-cell zigzags.
+class HandoffSegment : public BT::SyncActionNode
+{
+public:
+  using BT::SyncActionNode::SyncActionNode;
+  using Path = nav_msgs::msg::Path;
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<Pose>("goal"), BT::OutputPort<Path>("map_path"),
+      BT::OutputPort<Path>("local_path"), BT::InputPort<bool>("verify", false, "Check arrival")};
+  }
+
+  BT::NodeStatus tick() override
+  {
+    const auto goal = getInput<Pose>("goal");
+    if (!goal || goal->header.frame_id != "map" || !valid_orientation(goal->pose.orientation))
+      return BT::NodeStatus::FAILURE;
+    const auto node = config().blackboard->get<rclcpp::Node::SharedPtr>("node");
+    const auto tf = config().blackboard->get<std::shared_ptr<tf2_ros::Buffer>>("tf_buffer");
+    const std::string ns = node->get_namespace();
+    const auto robot = ns.substr(ns.find_last_of('/') + 1);
+    const auto base = robot + "/base_link";
+    const auto odom = robot + "/odom";
+    const auto now = node->now();
+    try {
+      const auto global = tf->lookupTransform("map", base, tf2::TimePointZero);
+      const auto local = tf->lookupTransform(odom, base, global.header.stamp);
+      const double age = (now - rclcpp::Time(global.header.stamp)).seconds();
+      const double dx = goal->pose.position.x - global.transform.translation.x;
+      const double dy = goal->pose.position.y - global.transform.translation.y;
+      const double a = yaw(global.transform.rotation);
+      const double distance = dx * std::cos(a) + dy * std::sin(a);
+      const double lateral = dy * std::cos(a) - dx * std::sin(a);
+      const double angle = std::remainder(yaw(goal->pose.orientation) - a, 2 * M_PI);
+      if (!(age >= 0 && age < .3 && std::abs(lateral) < .05 && std::abs(angle) < .05 &&
+          distance > -.05 && distance <= 1.0 && valid_orientation(local.transform.rotation)))
+        return BT::NodeStatus::FAILURE;
+      if (getInput<bool>("verify").value()) {
+        return std::hypot(dx, dy) < .1 ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+      }
+      auto segment = [distance](const auto & start) {
+        Path path;
+        path.header = start.header;
+        Pose p;
+        p.header = path.header;
+        p.pose.orientation = start.transform.rotation;
+        const double heading = yaw(p.pose.orientation);
+        const int count = std::max(1, static_cast<int>(std::ceil(distance / .01)));
+        for (int i = 0; i <= count; ++i) {
+          const double d = std::max(0., distance) * i / count;
+          p.pose.position.x = start.transform.translation.x + d * std::cos(heading);
+          p.pose.position.y = start.transform.translation.y + d * std::sin(heading);
+          path.poses.push_back(p);
+        }
+        return path;
+      };
+      setOutput("map_path", segment(global));
+      setOutput("local_path", segment(local));
+      return BT::NodeStatus::SUCCESS;
+    } catch (const tf2::TransformException & ex) {
+      RCLCPP_WARN(node->get_logger(), "Handoff transform unavailable: %s", ex.what());
+      return BT::NodeStatus::FAILURE;
+    }
+  }
+};
 }  // namespace ax_navigation
 
 BT_REGISTER_NODES(factory)
 {
   factory.registerNodeType<ax_navigation::VerifyWaitingPose>("VerifyWaitingPose");
   factory.registerNodeType<ax_navigation::WaitingApproachPose>("WaitingApproachPose");
+  factory.registerNodeType<ax_navigation::HandoffSegment>("HandoffSegment");
 }

@@ -75,6 +75,13 @@ private:
   std::vector<std::string> joint_names_;
   std::vector<double> mins_, maxs_, max_velocities_, max_accelerations_;
   ax_interfaces::msg::SafetyState safety_;
+  struct SafetyRefresh {
+    ax_interfaces::msg::SafetyState::ConstSharedPtr message;
+    double stamp;
+    double received;
+  };
+  std::optional<SafetyRefresh> pending_safety_;
+  void promote_safety(double sim_now);
   ax_interfaces::msg::ActuationState actuation_;
   struct ActuationObservation {
     ax_interfaces::msg::ActuationState::ConstSharedPtr message;

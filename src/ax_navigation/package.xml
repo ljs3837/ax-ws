@@ -6,6 +6,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>ament_cmake_python</buildtool_depend>
   <depend>ax_interfaces</depend><depend>behaviortree_cpp</depend>
+  <depend>nav_msgs</depend><depend>tf2_ros</depend>
   <depend>geometry_msgs</depend><depend>rclcpp</depend><depend>std_srvs</depend>
   <exec_depend>launch_ros</exec_depend><exec_depend>ament_index_python</exec_depend>
   <exec_depend>python3-yaml</exec_depend><exec_depend>ax_description</exec_depend>

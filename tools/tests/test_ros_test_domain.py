@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -30,6 +31,21 @@ class AssignedRanges(unittest.TestCase):
     def test_reject_team_range(self):
         with self.assertRaises(ValueError):
             ros_test_domain.reserve_domain(range(139, 145))
+
+
+class GraphProbe(unittest.TestCase):
+    def test_middleware_log_is_not_a_discovered_node(self):
+        result = subprocess.CompletedProcess([], 0, 'RTPS_TRANSPORT_SHM Error\nAX_TEST_GRAPH=[]\n', '')
+        with patch.object(ros_test_domain.subprocess, 'run', return_value=result):
+            self.assertEqual(ros_test_domain.conflicting_nodes(131, '.*'), [])
+            result.stdout += 'other diagnostic\n'
+            self.assertEqual(ros_test_domain.conflicting_nodes(131, '.*'), [])
+
+    def test_unsuccessful_probe_does_not_attest_an_empty_domain(self):
+        result = subprocess.CompletedProcess([], 1, '', 'participant initialization failed')
+        with patch.object(ros_test_domain.subprocess, 'run', return_value=result):
+            with self.assertRaisesRegex(RuntimeError, 'participant initialization failed'):
+                ros_test_domain.conflicting_nodes(131, '.*')
 
 
 class Reserve(unittest.TestCase):

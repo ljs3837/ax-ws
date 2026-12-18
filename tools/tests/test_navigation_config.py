@@ -11,6 +11,23 @@ SPEC.loader.exec_module(navigation)
 
 
 class NavigationConfig(unittest.TestCase):
+    def test_handoff_path_validation_precedes_local_tracking(self):
+        import xml.etree.ElementTree as ET
+        sequence = ET.parse(ROOT/'src/ax_navigation/config/navigate_handoff.xml').find('.//Sequence')
+        self.assertEqual([node.tag for node in sequence],
+                         ['HandoffSegment', 'IsPathValid', 'FollowPath', 'HandoffSegment'])
+        build, check, follow, verify = sequence
+        self.assertEqual(build.attrib['map_path'], check.attrib['path'])
+        self.assertEqual(build.attrib['local_path'], follow.attrib['path'])
+        self.assertEqual(build.attrib['goal'], verify.attrib['goal'])
+        self.assertEqual(verify.attrib['verify'], 'true')
+        mobility = yaml.safe_load((ROOT/'src/ax_description/config/a1_validation.yaml').read_text())['mobility']
+        for robot in ('robot_1', 'robot_2'):
+            cfg = navigation.parameters(robot, mobility, '/fixture/navigate_handoff.xml')['/ax/'+robot]
+            params = cfg['controller_server']['ros__parameters']
+            self.assertTrue(params[follow.attrib['controller_id']]['use_collision_detection'])
+            self.assertIn(follow.attrib['goal_checker_id'], params['goal_checker_plugins'])
+
     def test_role_footprints_and_sensor_isolation(self):
         mobility = yaml.safe_load((ROOT/'src/ax_description/config/a1_validation.yaml').read_text())['mobility']
         for robot in ('robot_1', 'robot_2', 'robot_3', 'robot_4'):

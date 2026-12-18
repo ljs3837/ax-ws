@@ -100,7 +100,8 @@ def setup(context):
     runtime = tempfile.TemporaryDirectory(prefix='ax-nav2-')
     actions = [RegisterEventHandler(OnShutdown(on_shutdown=lambda event, ctx: runtime.cleanup()))]
     for robot in ids:
-        data = parameters(robot, mobility, str(share / 'config/navigate.xml'))
+        tree = 'navigate_handoff.xml' if LaunchConfiguration('handoff_segment').perform(context) == 'true' else 'navigate.xml'
+        data = parameters(robot, mobility, str(share / 'config' / tree))
         path = Path(runtime.name) / (robot + '.yaml')
         path.write_text(yaml.safe_dump(data))
         namespace = '/ax/' + robot
@@ -120,6 +121,7 @@ def setup(context):
 
 def generate_launch_description():
     return LaunchDescription([DeclareLaunchArgument('robot_ids', default_value='robot_1,robot_2'),
+                              DeclareLaunchArgument('handoff_segment', default_value='false', choices=['true', 'false']),
                               DeclareLaunchArgument('autostart', default_value='false',
                                                     choices=['true', 'false']),
                               OpaqueFunction(function=setup)])

@@ -30,6 +30,7 @@ class EngineLimits:
     max_hold_ids: int = 16
     max_retired_sessions: int = 8
     transporter_first_at_destination: bool = False
+    manipulation_result_timeout_s: float | None = None
 
 
 INFLIGHT = ('STAGING', 'RESERVED', 'SENT', 'ACCEPTED')
@@ -414,10 +415,14 @@ def _cancel_completion(ctx):
     s.task_state = gm.TASK_FAILED if s.failure_event_id else gm.TASK_CANCELED
 
 
-# 단계의 결과 대기 상한(s): 주행은 navigation_result_timeout_s, 나머지는 result_timeout_s
+# 복합 조작은 개발 시험에서 A3의 작업 기한을 따로 지정할 수 있다.
 def _result_timeout_s(ctx, step_key):
-    if gm.step_by_key(ctx.s.spec, step_key).operation == 'NAVIGATE_TO':
+    operation = gm.step_by_key(ctx.s.spec, step_key).operation
+    if operation == 'NAVIGATE_TO':
         return ctx.limits.navigation_result_timeout_s
+    if (operation in ('PICK_AND_STOW', 'UNLOAD_AND_PLACE')
+            and ctx.limits.manipulation_result_timeout_s is not None):
+        return ctx.limits.manipulation_result_timeout_s
 
     return ctx.limits.result_timeout_s
 
