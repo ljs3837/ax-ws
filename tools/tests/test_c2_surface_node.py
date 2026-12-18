@@ -557,6 +557,20 @@ class Clock(NodeCase):
 
 
 class Transform(NodeCase):
+    def test_planar_calibration_requires_flat_base_and_preserves_rotation(self):
+        camera = TransformStamped().transform
+        camera.translation.z = .8
+        camera.rotation.w = 1.
+        base = TransformStamped().transform
+        base.rotation.w = 1.
+        result = node_module.planar_camera_transform(camera, base, .38908)
+        self.assertAlmostEqual(result[2, 3], 1.18908)
+        np.testing.assert_array_equal(result[:3, :3], np.eye(3))
+        self.assertEqual(camera.translation.z, .8)
+        base.translation.z = .38908
+        with self.assertRaises(ValueError):
+            node_module.planar_camera_transform(camera, base, .38908)
+
     # optical → base_link 변환(robot_1 front_rgbd 장착과 같은 축 배치의 시험값)
     def transform(self, stamp):
         message = TransformStamped()

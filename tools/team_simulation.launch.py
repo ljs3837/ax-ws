@@ -27,6 +27,7 @@ OPTIONS = {
     'gui': 'false',
     'initial_poses': '',
     'gazebo_start_at_initial_poses': 'false',
+    'gazebo_ax1_camera_base_height_m': '0.0',
     'map_yaml': '',
     'map_revision': '3',
     'b2_anomaly_model_file': '',
@@ -733,7 +734,10 @@ def configure(context):
                                 namespace=f'/ax/{robot}', output='screen',
                                 additional_env={name: c2_threads for name in (
                                     'OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'BLIS_NUM_THREADS')},
-                                parameters=[options['c2_params_file'], {'use_sim_time': True}]))
+                                parameters=[options['c2_params_file'], {'use_sim_time': True,
+                                    'gazebo_planar_base_height_m': (
+                                        float(options['gazebo_ax1_camera_base_height_m'])
+                                        if models[robot] == 'AX_1' else 0.)}]))
     if options['b3_weights']:
         perception.append(launch_file(
             'ax_perception', 'c1_detection.launch.py', role='b3', robot_id=options['b3_robot_id'],

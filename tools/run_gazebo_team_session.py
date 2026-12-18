@@ -170,8 +170,8 @@ def finish(process):
         break
 
 
-def run(directory, launch_arguments, workflow=None, domain_id=None):
-    from gazebo_session_environment import PROFILE
+def run(directory, launch_arguments, workflow=None, domain_id=None, middleware='rmw_fastrtps_cpp'):
+    from gazebo_session_environment import FAST, configure_transport
 
     if any(':=' not in arg or not arg.split(':=', 1)[0] for arg in launch_arguments):
         raise ValueError('Launch arguments must use name:=value')
@@ -198,9 +198,8 @@ def run(directory, launch_arguments, workflow=None, domain_id=None):
         overrides = workflow_arguments(workflow, directory, overrides)
         # The installed DDS profile already restricts discovery to loopback.
         # LOCALHOST would add RMW's default shared-memory transport on top of it.
-        env.update(GZ_PARTITION=f'ax_team_{uuid4().hex}',
-                   ROS_AUTOMATIC_DISCOVERY_RANGE='SYSTEM_DEFAULT', RMW_IMPLEMENTATION='rmw_fastrtps_cpp',
-                   FASTRTPS_DEFAULT_PROFILES_FILE=str(PROFILE), ROS_HOME=str(session_dir / 'ros'))
+        configure_transport(env, middleware)
+        env.update(GZ_PARTITION=f'ax_team_{uuid4().hex}', ROS_HOME=str(session_dir / 'ros'))
 
         def probe_domain(domain):
             with subprocess.Popen(['ros2', 'node', 'list', '--no-daemon', '--all', '--spin-time', '2'],
@@ -219,7 +218,7 @@ def run(directory, launch_arguments, workflow=None, domain_id=None):
         domain = scope.enter_context(choose_domain(probe_domain, domain_id))
         env['ROS_DOMAIN_ID'] = str(domain)
         discovery = None
-        if not overrides.get('agent_keystore'):
+        if middleware == FAST and not overrides.get('agent_keystore'):
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as socket_probe:
                 socket_probe.bind(('127.0.0.1', 0))
                 port = socket_probe.getsockname()[1]
@@ -241,7 +240,7 @@ def run(directory, launch_arguments, workflow=None, domain_id=None):
             default_profiles = str(bool(weights and weights != 'off' and Path(weights).is_file())).lower()
             cmd.append(f'auto_gazebo_profiles:={default_profiles}')
         cmd.extend(f'{key}:={value}' for key, value in overrides.items())
-        manifest = {'domain': domain, 'gazebo_partition': env['GZ_PARTITION'],
+        manifest = {'domain': domain, 'gazebo_partition': env['GZ_PARTITION'], 'middleware': middleware,
                     'discovery': env.get('ROS_DISCOVERY_SERVER'), 'command': cmd, 'workflow': workflow}
         (session_dir / 'session.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
                                                  encoding='utf-8')
@@ -276,13 +275,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state-dir', type=Path, help='Directory for the ledgers and launch records')
     parser.add_argument('--workflow', choices=WORKFLOWS)
+    parser.add_argument('--middleware', choices=('rmw_fastrtps_cpp', 'rmw_cyclonedds_cpp'),
+                        default='rmw_fastrtps_cpp')
     parser.add_argument('--domain-id', type=int, help='Use an isolated domain matching a signed SROS2 keystore')
     parser.add_argument('args', nargs='*', help='Arguments passed to the ROS launch')
     args = parser.parse_args()
     if args.workflow in ('intake-prepare', 'intake-qualify', 'intake-transport') and args.state_dir is None:
         parser.error('This intake workflow requires an explicit --state-dir')
     directory = args.state_dir.expanduser().resolve() if args.state_dir else Path(mkdtemp(prefix='ax-team-'))
-    return run(directory, args.args, workflow=args.workflow, domain_id=args.domain_id)
+    return run(directory, args.args, workflow=args.workflow, domain_id=args.domain_id, middleware=args.middleware)
 
 
 if __name__ == '__main__':

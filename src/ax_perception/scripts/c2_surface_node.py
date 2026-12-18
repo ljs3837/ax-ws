@@ -343,6 +343,18 @@ def part_digest(part, message):
 
 
 # TransformStamped의 회전·이동 → 4×4 행렬(정규화 안 함: 비강체면 C2 rigid 검사가 거부)
+def planar_camera_transform(camera, base, height_m):
+    """Lift a stamped planar Gazebo TF using the calibrated floor-to-base height."""
+    if not math.isfinite(height_m) or not 0 < height_m < 1:
+        raise ValueError('Invalid base height')
+    basis = transform_matrix(base)
+    if not np.allclose(basis[2], [0., 0., 1., 0.], atol=1e-5):
+        raise ValueError('Expected planar map-to-base transform')
+    result = transform_matrix(camera)
+    result[2, 3] += height_m
+    return result
+
+
 def transform_matrix(transform):
     q, t = transform.rotation, transform.translation
     x, y, z, w = q.x, q.y, q.z, q.w
@@ -488,6 +500,11 @@ class C2SurfaceNode(Node):
         values = {name: self.get_parameter(name).value for name in self.parameter_names}
         self.cfg = parse_config(values, self.get_parameter('use_sim_time').value)
         cfg = self.cfg
+        self.planar_height = self.declare_parameter('gazebo_planar_base_height_m', 0.).value
+        if self.planar_height and not (
+                self.get_parameter('use_sim_time').value and cfg.target_frame == 'map'
+                and 0 < self.planar_height < 1):
+            raise ValueError('CONFIG_INVALID: gazebo_planar_base_height_m requires simulated map coordinates')
         self.surface_type = None
 
         if cfg.publish_surfaces:
@@ -998,7 +1015,20 @@ class C2SurfaceNode(Node):
             self.emit_result(row)
             return
 
-        moved = se.transform_observation(observation, transform_matrix(transform.transform), self.cfg.target_frame,
+        matrix = transform_matrix(transform.transform)
+        if self.planar_height:
+            from tf2_ros import TransformException
+            try:
+                when = Time(nanoseconds=observation.stamp_ns, clock_type=self.get_clock().clock_type)
+                base = self.tf_buffer.lookup_transform('map', self.cfg.robot_id + '/base_link', when)
+                if Time.from_msg(base.header.stamp).nanoseconds != transform_ns:
+                    raise ValueError('Base transform timestamp mismatch')
+                matrix = planar_camera_transform(transform.transform, base.transform, self.planar_height)
+            except (ValueError, TransformException):
+                self.finish_tf(row, observation, None, 'TF_PLANAR_BASE_UNAVAILABLE')
+                return
+            row['gazebo_planar_base_height_m'] = self.planar_height
+        moved = se.transform_observation(observation, matrix, self.cfg.target_frame,
                                          observation.frame_id, transform_ns)
         status = 'OK' if moved.valid else 'REJECTED'
         self.counts['tf_' + status] += 1
