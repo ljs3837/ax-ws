@@ -201,7 +201,7 @@ class SupervisorWithStubs(unittest.TestCase):
     # 진단 쓰기 실패(/dev/full): 오류를 남기고 진단만 끈다. 노드는 살아 health를 계속 내고 재위치 요청에 응답한다.
     def test_11_diagnostics_failure_keeps_running(self):
         self.assertIsNone(self.processes[1].poll())
-        self.assertIn('진단 기록 실패로 진단만 끔', (self.folder / 'robot_2.log').read_text())
+        self.assertIn('B2 진단 기록 중지', (self.folder / 'robot_2.log').read_text())
         revision = self.world.latest['robot_2'].meta.revision
         self.assertTrue(self.world.wait(lambda: self.world.state('robot_2') == 1, 5.0))
         self.assertEqual(self.reinit('robot_2'), (False, 'REINIT_REJECTED_NOT_NEEDED'))
