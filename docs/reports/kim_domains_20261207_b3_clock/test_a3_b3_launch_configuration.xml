@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.827" timestamp="2026-12-07T16:01:48.862644" hostname="DESKTOP-14C50KQ"><testcase classname="tools.tests.test_a3_b3_launch_configuration.LaunchConfigurationTests" name="test_invalid_pairing_and_revision_rejected" time="0.753" /></testsuite></testsuites>

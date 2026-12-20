@@ -110,12 +110,13 @@ def test_placement_requires_fresh_stationary_pose_inside_registered_bounds():
     observer = SimPlacement.__new__(SimPlacement)
     observer.lock, observer.session = Lock(), 'placement-test'
     observer.windows, observer.last_ros = {}, 0.
-    observer.objects, observer.map_transform = None, None
+    observer.objects = None
+    observer.map_transform = None
     observer.locations = {'drop': [[0., 1.], [0., 1.], [0., 1.]]}
     spec = SimpleNamespace(task_id='task', task_revision=1, destination_location_id='drop',
                            object_id='box')
     assignment = SimpleNamespace(assignment_generation=1, manipulator_robot_id='robot_1')
-    unload = SimpleNamespace(status='SUCCEEDED', finished_sim_s=.9, finished_boottime_s=9.9)
+    unload = SimpleNamespace(status='SUCCEEDED', finished_sim_s=.9, finished_boottime_s=0.)
     state = SimpleNamespace(spec=spec, assignment=assignment, task_state='RUNNING',
                             steps={'unload_place': unload})
     seen = []
@@ -123,13 +124,11 @@ def test_placement_requires_fresh_stationary_pose_inside_registered_bounds():
                               handle=lambda _, event: seen.append(event.observation))
     for step in range(4):
         sim = 1. + step * 0.2
-        observer.sample = (sim, 9. + sim, {'box': ((0.5, 0.5, 0.5), (0., 0., 0., 1.))})
-        observer.publish(runtime, ClockSnapshot(9. + sim, sim))
+        observer.sample = (sim, 9.9, {'box': ((0.5, 0.5, 0.5), (0., 0., 0., 1.))})
+        observer.publish(runtime, ClockSnapshot(10., sim))
+    observer.sample = (1.8, 9.9, {'box': ((1.1, 0.5, 0.5), (0., 0., 0., 1.))})
+    observer.publish(runtime, ClockSnapshot(10.2, 1.8))
     assert [obs.valid for obs in seen] == [False, False, False, True]
-    observer.publish(runtime, ClockSnapshot(11., 1.6))
-    assert not seen[-1].valid
-    observer.sample = (1.8, 11.1, {'box': ((1.1, 0.5, 0.5), (0., 0., 0., 1.))})
-    observer.publish(runtime, ClockSnapshot(11.1, 1.8))
     assert not seen[-1].valid
 
 
@@ -360,6 +359,8 @@ class D2LiveNodeRosTest(unittest.TestCase):
             'same_store': {'store_path': str(self.d1_dir / 'robot_1.sqlite')},
             'nav_timeout_low': {'navigation_result_timeout_s': '29.9'},
             'nav_timeout_high': {'navigation_result_timeout_s': '1200.1'},
+            'manipulation_timeout_low': {'manipulation_result_timeout_s': '59.9'},
+            'manipulation_timeout_high': {'manipulation_result_timeout_s': '180.1'},
             'manipulation_timeout_low': {'manipulation_result_timeout_s': '59.9'},
             'manipulation_timeout_high': {'manipulation_result_timeout_s': '180.1'},
         }

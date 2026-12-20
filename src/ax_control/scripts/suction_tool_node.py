@@ -349,15 +349,19 @@ class SuctionToolNode(Node):
     def on_actuation(self, message):
         with self.lock:
             self._track_ros_clock(self.get_clock().now().nanoseconds)
-            stamp_before = self.actuation_screen.session, self.actuation_screen.stamp
+            # 같은 stamp라도 revision이 바뀌면 새 상태이므로 최신 내용을 반영한다.
+            stamp_before = (self.actuation_screen.session, self.actuation_screen.revision,
+                            self.actuation_screen.stamp)
             reason = self.actuation_screen.check(message)
             previous = self.actuation_reject_reason
             self.actuation_reject_reason = reason
 
-            same_stamp = stamp_before == (self.actuation_screen.session, self.actuation_screen.stamp)
-            if reason == "" and (not same_stamp or not message.meta.valid or not message.arm_allowed):
+            same_state = stamp_before == (self.actuation_screen.session,
+                                          self.actuation_screen.revision,
+                                          self.actuation_screen.stamp)
+            if reason == "" and (not same_state or not message.meta.valid or not message.arm_allowed):
                 self.actuation = message
-                if not same_stamp:
+                if not same_state:
                     self.actuation_received = boottime_seconds()
 
         # 20 Hz 수신이라 사유 변화 시점에만 기록한다.
