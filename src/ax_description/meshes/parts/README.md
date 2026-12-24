@@ -2,7 +2,7 @@
 
 AX_1 활성 모델은 `../versions/AX_1_v2/`를 사용하고 AX_2는 이 폴더의 `AX_2/`를 사용한다. 새 CAD에 없는 옛 상부 LiDAR 외장은 `../versions/AX_2_previous/`에 보관하며 활성 모델에는 포함하지 않는다.
 
-현재 `AX_1.obj`, `AX_2.obj`, `AX_Box.obj`를 오브젝트 경계대로 분리한다. 원본의 형상·인덱스·재질 값은 유지한다. `AX_2`와 `AX_Box`의 OBJ·MTL에는 읽는 법과 부품·재질 설명을 `#` 주석으로 추가했으며 변경된 파일 해시는 manifest에 반영했다.
+현재 `AX_1.obj`, `AX_2.obj`, `AX_Box.obj`를 오브젝트 경계대로 분리한다. 원본은 2026-12-24에 3ds Max에서 내보낸 CAD를 `tools/import_robot_cad.py`로 변환한 것이다. 내보내기는 Y축이 위이므로 `(x, y, z) → (x, -z, y)`로 돌리고 다각형을 삼각형으로 나눈다. 기존 정점과 0.001 mm 이내면 기존 좌표값을 써서 관절·센서·충돌 기준을 유지한다.
 
 | 폴더 | 원본 | 결과 | 사용 범위 |
 |---|---|---|---|
@@ -14,10 +14,17 @@ AX_1 활성 모델은 `../versions/AX_1_v2/`를 사용하고 AX_2는 이 폴더�
 
 ## 재생성
 
-AX_2는 저장소 루트에서 현재 도구로 갱신한다. AX_1의 최초 분리 도구 사용법은 Git 이력에 남아 있다.
+새 CAD를 받으면 저장소 루트에서 아래 순서로 갱신한다. 로봇 부품의 이름이 바뀌거나 경계가 0.01 mm 넘게 달라지면 가져오기가 중단되므로 URDF 원점을 먼저 검토한다.
 
 ```bash
+python3 tools/import_robot_cad.py <내보낸 폴더> --dry-run
+python3 tools/import_robot_cad.py <내보낸 폴더>
 python3 tools/update_ax2_parts.py
+python3 tools/generate_asset_v2.py
+python3 tools/generate_physical_properties.py
+python3 tools/generate_robot_specs.py
+python3 tools/export_ax1_urdf.py
+python3 tools/generate_parts_preview.py
 python3 tools/update_ax2_parts.py --check
 python3 tools/generate_physical_properties.py --check
 ```

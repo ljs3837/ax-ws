@@ -1,9 +1,9 @@
 {
   "source": "../../AX_Box.obj",
-  "source_sha256": "068eae56ae21f619deb9a29b106491c998082ab833ebcf2b0a592350ac804b05",
+  "source_sha256": "12b19e77ea2ff607ca7d92322c6a6e5ebd4d9235265b001fbe8726487cfe8e77",
   "coordinate_policy": "Original assembled coordinates, orientation, scale and units preserved; no recentering. Source units assumed mm.",
   "material_libraries": {
-    "AX_Box.mtl": "41d04fb76cb7e8fb99da5cddbf01ae8055059376848613920e63370b4a5884fc"
+    "AX_Box.mtl": "fa85b97a7b5a773d6d889a1d7e1338e21aba418620176383876e3356974ee56e"
   },
   "excluded_objects": [],
   "parts": [
@@ -12,45 +12,45 @@
       "file": "ax_box_01.obj",
       "vertices": 112,
       "texture_coordinates": 180,
-      "normals": 109,
+      "normals": 112,
       "faces": 214,
-      "sha256": "349d1f1268175b2684e308b7e497fd1e1c535c6688246e74b69e96b10b7c94a6"
+      "sha256": "a4798f36a5f706bb260153d8b2baeb749247367ecf35e89441891559b508d5ab"
     },
     {
       "source_object": "AX1_Box_02",
       "file": "ax_box_02.obj",
       "vertices": 128,
       "texture_coordinates": 196,
-      "normals": 110,
+      "normals": 120,
       "faces": 230,
-      "sha256": "671e0dfd6474316aae03e78402e9f39a5476f4bf7dbb3dffce431d4396ced201"
+      "sha256": "4917b71e347bb982584f13b60d0ed6f98b9105a7021c5a9bedeaeb16981de6d8"
     },
     {
       "source_object": "AX1_Box_03",
       "file": "ax_box_03.obj",
       "vertices": 128,
       "texture_coordinates": 196,
-      "normals": 110,
+      "normals": 120,
       "faces": 230,
-      "sha256": "86af603e0314120e1e74e6990ae2c9848a469cc10cd579ce0f52f738d29981ab"
+      "sha256": "1f64cf83f42a1ecbd8aaf84b98e9ffb8a6c42b8b45803f4cbc64b19b968ecc08"
     },
     {
       "source_object": "AX1_Box_04",
       "file": "ax_box_04.obj",
       "vertices": 128,
       "texture_coordinates": 196,
-      "normals": 110,
+      "normals": 120,
       "faces": 230,
-      "sha256": "1a6841f6c9ada7fec09c6efc96c7fa2aff78bd116c2eabf2d4b7766b30d2d4ef"
+      "sha256": "526d31d3d667a58c00e3ab753cded9d2ec87988ffa96b83cac2fa2c8719641f2"
     },
     {
       "source_object": "AX1_Box_05",
       "file": "ax_box_05.obj",
       "vertices": 128,
       "texture_coordinates": 196,
-      "normals": 110,
+      "normals": 120,
       "faces": 230,
-      "sha256": "62ed3867cc4c50b3567fdf989102cc0d7b87459277c912ea20361dae12cbb43c"
+      "sha256": "9ca16c25b6e8ce63a6eaa6ff020b481e02d41fbbdb8d43f129499d4b29a8e502"
     }
   ]
 }

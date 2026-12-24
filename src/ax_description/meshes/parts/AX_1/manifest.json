@@ -1,191 +1,191 @@
 {
   "source": "../../AX_1.obj",
-  "source_sha256": "c29803e32396c18d755df515798dc0ddf1d54be0b98b1ee8f6eeef37158f58e4",
+  "source_sha256": "55355eef7ea5d61c0b828352e3058e2da711f3b48d868c65ee754cbeea56310f",
   "coordinate_policy": "Original assembled coordinates, orientation, scale and units preserved; no recentering. Source units assumed mm.",
   "material_libraries": {
-    "AX_1.mtl": "75f59434de6cc2d42bfc38c99ece3b1afde1a17c7d74a491665b791cc72afd02"
+    "AX_1.mtl": "9faffe9cacea7f5e5bfd8a24782e5f879a7614a3ef9d646ae4dd20aa263c41bb"
   },
   "excluded_objects": [],
   "parts": [
     {
       "source_object": "AX1_Body",
       "file": "ax_body.obj",
-      "vertices": 8885,
-      "texture_coordinates": 7453,
-      "normals": 1353,
+      "vertices": 8901,
+      "texture_coordinates": 9225,
+      "normals": 5540,
       "faces": 16337,
-      "sha256": "d44de941a64a45ebb9b2ff9d21fdb8bce61ee173baf8a8d31ca4cb387c9e200b"
+      "sha256": "b66add7956c8b1768d9a691e231918842ad1263381a8a3ab998b44799ccaec37"
     },
     {
       "source_object": "AX1_Tire_Right_Front",
       "file": "ax_tire_right_front.obj",
       "vertices": 3855,
       "texture_coordinates": 3843,
-      "normals": 3243,
+      "normals": 3566,
       "faces": 6946,
-      "sha256": "4aee842877a9bb694094ff453b944731785ff70f5539acf8606c433d1c37caaa"
+      "sha256": "9a9a3d517a65242b1703b34fe702baa879a29c7046c12031815d57d66f4ca940"
     },
     {
       "source_object": "AX1_Tire_Left_Rear",
       "file": "ax_tire_left_rear.obj",
       "vertices": 3856,
       "texture_coordinates": 3844,
-      "normals": 3213,
+      "normals": 3638,
       "faces": 6948,
-      "sha256": "3040d3856b01ae046a86df76cabef98081d50cf65b36442d69b4abe06a2ef690"
+      "sha256": "d19ec2e55d807257cefb9e65ba1150078f83d0292dca414bee5b4004aca8e95c"
     },
     {
       "source_object": "AX1_Tire_Right_Rear",
       "file": "ax_tire_right_rear.obj",
       "vertices": 3856,
       "texture_coordinates": 3844,
-      "normals": 3209,
+      "normals": 3633,
       "faces": 6948,
-      "sha256": "a66c1d49adcb502c9d14374a560f75146c142bc319910531eee204ab84acbb11"
+      "sha256": "504b03d84e181db91e830bf89a1950f6835797546b8af729972d31aafa0863fa"
     },
     {
       "source_object": "AX1_Tire_Left_Front",
       "file": "ax_tire_left_front.obj",
       "vertices": 3856,
       "texture_coordinates": 3844,
-      "normals": 3215,
+      "normals": 3641,
       "faces": 6948,
-      "sha256": "1582ee6730ef8307c5f65097f8bf39d0b171b5058c3080ae3351908ee9c4cc2f"
+      "sha256": "447b63d3f2c1c5dc59c3882452f24d6db3508d63a90372f90134df027fd6e7c6"
     },
     {
       "source_object": "Arm_Base_Mount",
       "file": "arm_base_mount.obj",
       "vertices": 1498,
-      "texture_coordinates": 1713,
-      "normals": 852,
+      "texture_coordinates": 1753,
+      "normals": 1280,
       "faces": 2576,
-      "sha256": "a5b9d899c75a3357f2b147bcb1a309c2e4e47a97d4d805e86f37e05c21ab719d"
+      "sha256": "534319607c5890c6c2082a2d80a54296d874a9920184e923610045fad8630c5a"
     },
     {
       "source_object": "Arm_03_UpperArm",
       "file": "arm_03_upperarm.obj",
       "vertices": 2546,
       "texture_coordinates": 2675,
-      "normals": 1359,
+      "normals": 2229,
       "faces": 4656,
-      "sha256": "3cc23d9ef813731f27b8e03341141235b13e6b8f257bbc8ec85fdf3f620b1de4"
+      "sha256": "15f3b94ba60e349655479d49160d50c1788a49d06f7636bbf1defdc02e86506e"
     },
     {
       "source_object": "Arm_04_Forearm",
       "file": "arm_04_forearm.obj",
       "vertices": 2461,
       "texture_coordinates": 2562,
-      "normals": 1328,
+      "normals": 2226,
       "faces": 4484,
-      "sha256": "649b21fc8588600249a7e45b586c947d73e94002dcf165c52b5608bb42e60026"
+      "sha256": "77b634c0aa9ec4e42253ca26a9f3c907d0f5842e6921f9b12e996336019fbc86"
     },
     {
       "source_object": "Gripper_CenterPad",
       "file": "gripper_centerpad.obj",
-      "vertices": 1063,
-      "texture_coordinates": 1181,
-      "normals": 256,
+      "vertices": 1064,
+      "texture_coordinates": 1365,
+      "normals": 735,
       "faces": 1942,
-      "sha256": "d1987664c8c963e4121a9402a3c61210a1b979eb8a0c742bb653117587eb5195"
+      "sha256": "36bbe98453392496e5d6ad50d594e050a00cb7f0f6847a078ea4e32d94196450"
     },
     {
       "source_object": "Gripper_Finger_02",
       "file": "gripper_finger_02.obj",
       "vertices": 412,
-      "texture_coordinates": 490,
-      "normals": 150,
+      "texture_coordinates": 498,
+      "normals": 354,
       "faces": 768,
-      "sha256": "33fbfc5f67fa1fab2d6d7169e34c609908af35c99dbf12cf2d8767b889c39b22"
+      "sha256": "54cdbf5317c11b74e1fd6f6011695c50597d813ea5036654e505859c16ed3202"
     },
     {
       "source_object": "Gripper_Finger_01",
       "file": "gripper_finger_01.obj",
       "vertices": 412,
-      "texture_coordinates": 486,
-      "normals": 150,
+      "texture_coordinates": 498,
+      "normals": 354,
       "faces": 768,
-      "sha256": "670c53c828af9be5a899baf6975e08bd8b2e6fd45584d9fee49baf3725f90521"
+      "sha256": "8bebfcaf10c99f7d0bed6f06e45d1228e06fbda25868e3efc412c04dfbe211ff"
     },
     {
       "source_object": "Gripper_LinkPair_01",
       "file": "gripper_linkpair_01.obj",
       "vertices": 944,
-      "texture_coordinates": 887,
-      "normals": 254,
+      "texture_coordinates": 922,
+      "normals": 497,
       "faces": 1840,
-      "sha256": "b66ac33b5a3eb44b041b1eff64fb732fcf45b5736e05490f5ac8955d91f5f49c"
+      "sha256": "81b232115ea591f1c4bf10fc1334ebf523cd9b8618c7112c7f98542221f81ec1"
     },
     {
       "source_object": "Gripper_LinkPair_02",
       "file": "gripper_linkpair_02.obj",
       "vertices": 944,
-      "texture_coordinates": 774,
-      "normals": 250,
+      "texture_coordinates": 922,
+      "normals": 537,
       "faces": 1840,
-      "sha256": "4784ffe68e7d840d31ccef899fd672a2b77c4aa43280480d2510c989761fdb09"
+      "sha256": "60421ab74071b9c2d9019f3c1ade99919bb1bfebfe69c2e1d5e704dc48d92b4b"
     },
     {
       "source_object": "Gripper_Wrist_Housing",
       "file": "gripper_wrist_housing.obj",
-      "vertices": 3409,
-      "texture_coordinates": 3635,
-      "normals": 3182,
+      "vertices": 3410,
+      "texture_coordinates": 3703,
+      "normals": 3352,
       "faces": 6562,
-      "sha256": "c24932e17463d46f490ec6cc6a2eb94f154cb51e67389f16d5f64a6eebd5cae5"
+      "sha256": "b7a8c3f02df4b79a01ab53e7c6764d375870a20efbe1cf0997dd367b4f7aae40"
     },
     {
       "source_object": "AX1_Side_Right",
       "file": "ax_side_right.obj",
       "vertices": 420,
-      "texture_coordinates": 369,
-      "normals": 142,
+      "texture_coordinates": 420,
+      "normals": 253,
       "faces": 658,
-      "sha256": "15c6492bb8eac330605f77fa063c12b2508585bf86fc495bea548c1ef6155fd5"
+      "sha256": "6ecd4bbd4754da38a911e6c717f93a4ed0285b43e493a7aa320344f152036732"
     },
     {
       "source_object": "AX1_Side_Center",
       "file": "ax_side_center.obj",
       "vertices": 321,
       "texture_coordinates": 321,
-      "normals": 127,
+      "normals": 314,
       "faces": 516,
-      "sha256": "3b9647ea5cd3f803c02ee6fbe5934839912f5d8e8b33c94cb034d11195351a86"
+      "sha256": "cec2e0db21ba06cddbd5ef1f1889bcddc29dfa6f8ad3664c5b65b7118c99f46d"
     },
     {
       "source_object": "AX1_Side_Left",
       "file": "ax_side_left.obj",
       "vertices": 420,
-      "texture_coordinates": 405,
-      "normals": 143,
+      "texture_coordinates": 420,
+      "normals": 312,
       "faces": 658,
-      "sha256": "ee727648fc1a58c6bea2e69ffc65a430cf2109c6e27d9396eb0063e179951535"
+      "sha256": "a967e6bdc875ed585cb303f3ab96d5a9cbccb92d86bbe9ee30fe048bdf21696e"
     },
     {
       "source_object": "Arm_Shoulder_Link",
       "file": "arm_shoulder_link.obj",
       "vertices": 1434,
-      "texture_coordinates": 1228,
-      "normals": 1116,
+      "texture_coordinates": 1240,
+      "normals": 1333,
       "faces": 2492,
-      "sha256": "ab7d6596966f718ec4b0e6dc204ea20449cf663d07c0d78d63998f1e63bc6d76"
+      "sha256": "7710efc5f8cac7e8780694433d0c68451141cb091715c16c819ab0c6d0c1a07e"
     },
     {
       "source_object": "Arm_Turret_Column",
       "file": "arm_turret_column.obj",
       "vertices": 560,
       "texture_coordinates": 574,
-      "normals": 84,
+      "normals": 392,
       "faces": 800,
-      "sha256": "d7a4e3055807470abbfb8d6a395357d4465538b23a22082ad23e2a7652bafb36"
+      "sha256": "63134f896795cf08429b03dbf6e7b70aafd433aee03726de97631cbbdd0eb07f"
     },
     {
       "source_object": "Arm_Turret_Support",
       "file": "arm_turret_support.obj",
       "vertices": 938,
-      "texture_coordinates": 1139,
-      "normals": 781,
+      "texture_coordinates": 1179,
+      "normals": 891,
       "faces": 1776,
-      "sha256": "8df35e82997b7f7c671b672d9e1776e44a928c514b9273f7642aa9dc3e4079b3"
+      "sha256": "454c78ad9509408763fb2aa47e66f8badef5cacec9faed6c1024d64081636fbe"
     }
   ]
 }

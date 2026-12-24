@@ -8,15 +8,15 @@
     {
       "link": "base_link",
       "source": "ax_body.obj",
-      "source_sha256": "d44de941a64a45ebb9b2ff9d21fdb8bce61ee173baf8a8d31ca4cb387c9e200b",
+      "source_sha256": "b66add7956c8b1768d9a691e231918842ad1263381a8a3ab998b44799ccaec37",
       "file": "base_link.obj",
-      "sha256": "e9f30f608e55408e8ea799cb18672c27bb26127fb47bfdc5b6fb650ea0cadbe5",
+      "sha256": "567380324ca2a92143ae937aef5042bff9b99ade5f75efb069135dde0d77eed8",
       "visual_xyz_m": [
         0,
         0,
         0
       ],
-      "vertices": 8885,
+      "vertices": 8901,
       "faces": 16337,
       "bounds_local_mm": [
         [
@@ -35,9 +35,9 @@
     {
       "link": "arm_mount_link",
       "source": "arm_turret_support.obj",
-      "source_sha256": "4c470d39054bf867c7ce2b4e302f7ae0d795aa2e7537abb46088dfdf61d317bc",
+      "source_sha256": "454c78ad9509408763fb2aa47e66f8badef5cacec9faed6c1024d64081636fbe",
       "file": "arm_mount_link.obj",
-      "sha256": "a3c1429722bdf8f7e449302f376f9626cf61ad1b7bfb220a43d4826cdc9bcd79",
+      "sha256": "9711ed7966a4bf4d7513f967082797e0f434417b5de138e907d632564094a602",
       "visual_xyz_m": [
         0,
         0,
@@ -62,9 +62,9 @@
     {
       "link": "column_link",
       "source": "arm_turret_column.obj",
-      "source_sha256": "1c75eadb0713cc26140dcd3567cde6f9c19042a52c55c21923779b662615ba6e",
+      "source_sha256": "63134f896795cf08429b03dbf6e7b70aafd433aee03726de97631cbbdd0eb07f",
       "file": "column_link.obj",
-      "sha256": "b31082df4543f8b4d1aca3cfb951b145fc921166ba7896c81aba45e6debef711",
+      "sha256": "72a0436a8295fe327e7d3c671e12f76086248b10ef17f9a5b1d51115a8f03d44",
       "visual_xyz_m": [
         0,
         0,
@@ -89,9 +89,9 @@
     {
       "link": "arm_rotating_base_link",
       "source": "arm_shoulder_link.obj",
-      "source_sha256": "a8ac8374b1e69e9a891008d1cec5fa6522af285ffb7a971b3f7caa3e9e1cd9ed",
+      "source_sha256": "7710efc5f8cac7e8780694433d0c68451141cb091715c16c819ab0c6d0c1a07e",
       "file": "arm_rotating_base_link.obj",
-      "sha256": "8a215a257d46a66ddf1e390912492d347dc920624c5baaf32a9496c2958a1ceb",
+      "sha256": "519780c247b938590e919a9540493366543492fd5a86fdcc729ad8242ad502d1",
       "visual_xyz_m": [
         0,
         0,
@@ -116,9 +116,9 @@
     {
       "link": "upper_arm_link",
       "source": "arm_03_upperarm.obj",
-      "source_sha256": "3cc23d9ef813731f27b8e03341141235b13e6b8f257bbc8ec85fdf3f620b1de4",
+      "source_sha256": "15f3b94ba60e349655479d49160d50c1788a49d06f7636bbf1defdc02e86506e",
       "file": "upper_arm_link.obj",
-      "sha256": "1b2b0d276891b49011dcac2ac3f819fe24712fe518b6ffc596d5b84a1a8e19a9",
+      "sha256": "f7e3a908ca922c2d01724e72523f8e16654fb90178052f9540aa1b19f855e6fb",
       "visual_xyz_m": [
         0,
         0,
@@ -143,9 +143,9 @@
     {
       "link": "forearm_link",
       "source": "arm_04_forearm.obj",
-      "source_sha256": "649b21fc8588600249a7e45b586c947d73e94002dcf165c52b5608bb42e60026",
+      "source_sha256": "77b634c0aa9ec4e42253ca26a9f3c907d0f5842e6921f9b12e996336019fbc86",
       "file": "forearm_link.obj",
-      "sha256": "3083bdc8709a4f84f3b697ce828d60357e628d0c3f9b5968021517e51938f320",
+      "sha256": "d97f61c2bfdedf99f4665207b7776e8b247d2a13d7665444ea19b506cea77d9e",
       "visual_xyz_m": [
         0,
         0,
@@ -170,15 +170,15 @@
     {
       "link": "wrist_link",
       "source": "gripper_wrist_housing.obj",
-      "source_sha256": "e4123fa167865301df06e4c641c255ecb661979a96a7539e65183fb1e8ba691f",
+      "source_sha256": "b7a8c3f02df4b79a01ab53e7c6764d375870a20efbe1cf0997dd367b4f7aae40",
       "file": "wrist_link.obj",
-      "sha256": "2a8307c267a4499e3a019db6c35004f3c640c771d52959b7954e08a3df262aaf",
+      "sha256": "c9ae460884c6507a83ba66f562042afeade2e8bba3a6b7742c1a2f4828d197a1",
       "visual_xyz_m": [
         0,
         0,
         0
       ],
-      "vertices": 3409,
+      "vertices": 3410,
       "faces": 6562,
       "bounds_local_mm": [
         [
@@ -197,9 +197,9 @@
     {
       "link": "front_left_wheel",
       "source": "ax_tire_left_front.obj",
-      "source_sha256": "0bf2b2630bbd8173fdddb5491c305955386bdca41b136990f7c5781480b64d4b",
+      "source_sha256": "447b63d3f2c1c5dc59c3882452f24d6db3508d63a90372f90134df027fd6e7c6",
       "file": "front_left_wheel.obj",
-      "sha256": "b7463225bd7a55063c038f6676402bdfa64be7db2d03296c980f8e21b242771d",
+      "sha256": "e6e03d50008872426c2f053a18812e4849b557d7beae4a9ad87cb7cc8d9af6bf",
       "visual_xyz_m": [
         0,
         0,
@@ -224,9 +224,9 @@
     {
       "link": "front_right_wheel",
       "source": "ax_tire_right_front.obj",
-      "source_sha256": "acb2b518d648d9f7a795d7fcedebab6b248dde6247ca1cae139b0165fbf63cfb",
+      "source_sha256": "9a9a3d517a65242b1703b34fe702baa879a29c7046c12031815d57d66f4ca940",
       "file": "front_right_wheel.obj",
-      "sha256": "7d708bd60c463fe647033f5a2575c5812884c606f7ce60080653b7db06045944",
+      "sha256": "5b5b2c460e8d1902696ef60ee4a70bf71e68257b8d865a35d5c388c87df12f97",
       "visual_xyz_m": [
         0,
         0,
@@ -251,9 +251,9 @@
     {
       "link": "rear_left_wheel",
       "source": "ax_tire_left_rear.obj",
-      "source_sha256": "3ae030f2295b9fcb9ec1d1ca30c00fc606ac12cc68ee254949aa862f25e68456",
+      "source_sha256": "d19ec2e55d807257cefb9e65ba1150078f83d0292dca414bee5b4004aca8e95c",
       "file": "rear_left_wheel.obj",
-      "sha256": "983af5b5c0f6658d0a13d8a52adff5cc587d36b269b598f57c199a5804e3d479",
+      "sha256": "75ad2e806fa4caa1a86e8dd65277e7cff4f44a144f03dc8d9d8039b0fff21662",
       "visual_xyz_m": [
         0,
         0,
@@ -278,9 +278,9 @@
     {
       "link": "rear_right_wheel",
       "source": "ax_tire_right_rear.obj",
-      "source_sha256": "00edacd3ab57d35560ada73c6602c3ef5535a6ff38fc35e83bcee0c7375443a3",
+      "source_sha256": "504b03d84e181db91e830bf89a1950f6835797546b8af729972d31aafa0863fa",
       "file": "rear_right_wheel.obj",
-      "sha256": "6838d590fa572045153f130b965a5e9ac1239a0ad28403a2a3fdc10aecdc9488",
+      "sha256": "1afab069423b788904b926027ed7193ccf31796eac8b3eeee729a8fe5863499a",
       "visual_xyz_m": [
         0,
         0,
@@ -413,7 +413,7 @@
   },
   "joint_frames_sha256": "d44cb5a3d594b5fa0dbaa78f4c3ba84c371b441c99b9c38e6f727756eb63ce1e",
   "materials_sha256": {
-    "AX_1.mtl": "75f59434de6cc2d42bfc38c99ece3b1afde1a17c7d74a491665b791cc72afd02",
+    "AX_1.mtl": "9faffe9cacea7f5e5bfd8a24782e5f879a7614a3ef9d646ae4dd20aa263c41bb",
     "ax_column_colors.mtl": "1567195c431f2120301452c5ceaff5905c2b3082b6ebe97a1cd5c7e7d5cb7497"
   }
 }

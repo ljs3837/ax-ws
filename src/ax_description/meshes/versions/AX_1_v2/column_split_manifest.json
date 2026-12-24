@@ -1,6 +1,6 @@
 {
   "source": "arm_base_mount.obj",
-  "source_sha256": "a5b9d899c75a3357f2b147bcb1a309c2e4e47a97d4d805e86f37e05c21ab719d",
+  "source_sha256": "534319607c5890c6c2082a2d80a54296d874a9920184e923610045fad8630c5a",
   "classification": "Central cylindrical surface and 3 collars rotate; all other components remain fixed. Geometry-based assignment; mechanical confirmation required.",
   "tube_length_m": 0.5666586,
   "components": [
@@ -311,18 +311,18 @@
       "file": "arm_turret_column.obj",
       "vertices": 560,
       "texture_coordinates": 574,
-      "normals": 84,
+      "normals": 392,
       "faces": 800,
-      "sha256": "d7a4e3055807470abbfb8d6a395357d4465538b23a22082ad23e2a7652bafb36"
+      "sha256": "63134f896795cf08429b03dbf6e7b70aafd433aee03726de97631cbbdd0eb07f"
     },
     {
       "part": "support",
       "file": "arm_turret_support.obj",
       "vertices": 938,
-      "texture_coordinates": 1139,
-      "normals": 781,
+      "texture_coordinates": 1179,
+      "normals": 891,
       "faces": 1776,
-      "sha256": "8df35e82997b7f7c671b672d9e1776e44a928c514b9273f7642aa9dc3e4079b3"
+      "sha256": "454c78ad9509408763fb2aa47e66f8badef5cacec9faed6c1024d64081636fbe"
     }
   ]
 }

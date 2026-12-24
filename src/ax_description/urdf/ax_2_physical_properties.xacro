@@ -22,7 +22,7 @@
       <origin xyz="0 0 -0.1" rpy="0 0 0" />
     </joint>
   </xacro:macro>
-  <!--base_link: 차체. 메시 ax_body.obj를 감싸는 충돌 상자 27개와 가상 질량 6.4kg. 원점은 이 링크의 pivot이며 길이=m, 회전=rad.-->
+  <!--base_link: 차체. 메시 ax_body.obj를 감싸는 충돌 상자 26개와 가상 질량 6.4kg. 원점은 이 링크의 pivot이며 길이=m, 회전=rad.-->
   <xacro:macro name="ax2_physics_base_link">
     <!--차체 충돌 근사 조각 00. 실제 CAD의 별도 부품명이 아닌 자동 분할 번호. origin xyz=링크 기준 상자 중심(m), rpy=상자 회전(rad), size=상자 자체 축의 세 길이(m).-->
     <collision name="base_link_part_00">
@@ -173,41 +173,34 @@
     </collision>
     <!--차체 충돌 근사 조각 21. 실제 CAD의 별도 부품명이 아닌 자동 분할 번호. origin xyz=링크 기준 상자 중심(m), rpy=상자 회전(rad), size=상자 자체 축의 세 길이(m).-->
     <collision name="base_link_part_21">
-      <origin xyz="0.5085522 0.00065075 -0.0962126" rpy="0 0 0" />
-      <geometry>
-        <box size="0.002 0.5486321 0.0661418" />
-      </geometry>
-    </collision>
-    <!--차체 충돌 근사 조각 22. 실제 CAD의 별도 부품명이 아닌 자동 분할 번호. origin xyz=링크 기준 상자 중심(m), rpy=상자 회전(rad), size=상자 자체 축의 세 길이(m).-->
-    <collision name="base_link_part_22">
       <origin xyz="0.51542465 -0.318218 -0.03512525" rpy="0 0 0" />
       <geometry>
         <box size="0.0050543 0.015015 0.0086129" />
       </geometry>
     </collision>
-    <!--차체 충돌 근사 조각 23. 실제 CAD의 별도 부품명이 아닌 자동 분할 번호. origin xyz=링크 기준 상자 중심(m), rpy=상자 회전(rad), size=상자 자체 축의 세 길이(m).-->
-    <collision name="base_link_part_23">
+    <!--차체 충돌 근사 조각 22. 실제 CAD의 별도 부품명이 아닌 자동 분할 번호. origin xyz=링크 기준 상자 중심(m), rpy=상자 회전(rad), size=상자 자체 축의 세 길이(m).-->
+    <collision name="base_link_part_22">
       <origin xyz="0.51542465 -0.318218 0.091631" rpy="0 0 0" />
       <geometry>
         <box size="0.0050543 0.015015 0.008613" />
       </geometry>
     </collision>
-    <!--차체 충돌 근사 조각 24. 실제 CAD의 별도 부품명이 아닌 자동 분할 번호. origin xyz=링크 기준 상자 중심(m), rpy=상자 회전(rad), size=상자 자체 축의 세 길이(m).-->
-    <collision name="base_link_part_24">
+    <!--차체 충돌 근사 조각 23. 실제 CAD의 별도 부품명이 아닌 자동 분할 번호. origin xyz=링크 기준 상자 중심(m), rpy=상자 회전(rad), size=상자 자체 축의 세 길이(m).-->
+    <collision name="base_link_part_23">
       <origin xyz="0.51542465 0.31951945 -0.03512525" rpy="0 0 0" />
       <geometry>
         <box size="0.0050543 0.0150151 0.0086129" />
       </geometry>
     </collision>
-    <!--차체 충돌 근사 조각 25. 실제 CAD의 별도 부품명이 아닌 자동 분할 번호. origin xyz=링크 기준 상자 중심(m), rpy=상자 회전(rad), size=상자 자체 축의 세 길이(m).-->
-    <collision name="base_link_part_25">
+    <!--차체 충돌 근사 조각 24. 실제 CAD의 별도 부품명이 아닌 자동 분할 번호. origin xyz=링크 기준 상자 중심(m), rpy=상자 회전(rad), size=상자 자체 축의 세 길이(m).-->
+    <collision name="base_link_part_24">
       <origin xyz="0.51542465 0.31951945 0.091631" rpy="1.57079632679 0 3.14159265359" />
       <geometry>
         <box size="0.0050543 0.008613 0.0150151" />
       </geometry>
     </collision>
-    <!--차체 충돌 근사 조각 26. 실제 CAD의 별도 부품명이 아닌 자동 분할 번호. origin xyz=링크 기준 상자 중심(m), rpy=상자 회전(rad), size=상자 자체 축의 세 길이(m).-->
-    <collision name="base_link_part_26">
+    <!--차체 충돌 근사 조각 25. 실제 CAD의 별도 부품명이 아닌 자동 분할 번호. origin xyz=링크 기준 상자 중심(m), rpy=상자 회전(rad), size=상자 자체 축의 세 길이(m).-->
+    <collision name="base_link_part_25">
       <origin xyz="0.51857925 0.0006507 -0.001909" rpy="0 0 0" />
       <geometry>
         <box size="0.0079083 0.4705418 0.0103996" />
@@ -215,9 +208,9 @@
     </collision>
     <!--전체 링크의 질량 특성. origin=무게중심(m), mass=질량(kg), inertia=무게중심 기준 관성 텐서(kg·m²). 실측이 아닌 충돌 부피 가중 가정.-->
     <inertial>
-      <origin xyz="0.0128168010681 0.000565812098662 -0.00453731781789" rpy="0 0 0" />
+      <origin xyz="0.0127409386382 0.000565799100608 -0.00452328874172" rpy="0 0 0" />
       <mass value="6.4" />
-      <inertia ixx="0.66193720002" iyy="0.668762385736" izz="1.17090872102" ixy="1.66975050567e-05" ixz="0.00381175506731" iyz="4.14860370938e-05" />
+      <inertia ixx="0.662005340646" iyy="0.668615410639" izz="1.17082261268" ixy="1.67413055999e-05" ixz="0.00376782142724" iyz="4.14847582967e-05" />
     </inertial>
   </xacro:macro>
   <!--shelf_link: 적재함 골격. 메시 ax_shelf.obj를 감싸는 충돌 상자 53개와 가상 질량 5kg. 원점은 이 링크의 pivot이며 길이=m, 회전=rad.-->
