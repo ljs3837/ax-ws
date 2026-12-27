@@ -1,0 +1,19 @@
+{
+  "robot_1": {
+    "approved": true,
+    "names": [
+      "column_yaw_joint",
+      "shoulder_joint",
+      "elbow_joint",
+      "wrist_joint",
+      "gripper_rotation_joint"
+    ],
+    "positions": [
+      -0.9084663223115519,
+      0.16495576700229764,
+      -1.4933839328570748,
+      0.6792853754246615,
+      0
+    ]
+  }
+}

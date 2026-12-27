@@ -159,10 +159,15 @@ class A3C4DispatcherRosTests(unittest.TestCase):
             self.task_pub.publish(message)
             self.executor.spin_once(timeout_sec=0.05)
         deadline = time.monotonic() + 5.0
-        while 'tasks' not in self.a3.operational.inputs.values and time.monotonic() < deadline:
+        def received_assignment():
+            current = self.a3.operational.inputs.values.get('tasks')
+            return (current is not None
+                    and current[0].meta.source_session_id == self.task_source_session
+                    and current[0].meta.revision == message.meta.revision)
+
+        while not received_assignment() and time.monotonic() < deadline:
             self.executor.spin_once(timeout_sec=0.05)
-        self.assertIn('tasks', self.a3.operational.inputs.values,
-                      "A3 did not receive the D2 task snapshot")
+        self.assertTrue(received_assignment(), "A3 did not receive the current D2 assignment")
 
     def make_goal(self, execution_id, task_kind):
         # A3 상위 작업 ID·배정·인계 metadata를 C4가 다시 검증할 수 있도록 채웁니다.

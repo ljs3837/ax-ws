@@ -240,8 +240,10 @@ class A4StopConfirmationRosTest(unittest.TestCase):
                 cmd.header.stamp = stamp
                 cmd.twist.linear.x = 0.15
                 self.cmd_pub.publish(cmd)
-                self.executor.spin_once(timeout_sec=0.005)
-                time.sleep(0.025)
+                # 명령과 상태를 모두 수신한다. 한 번만 spin하면 만료 전의 출력이 쌓인다.
+                next_sample = time.monotonic() + 0.025
+                while (remaining := next_sample - time.monotonic()) > 0:
+                    self.executor.spin_once(timeout_sec=remaining)
 
         drive_for(0.8, 1, 'robot_other', CorridorState.RESERVED)
         self.assertFalse(self.states[-1].drive_allowed)

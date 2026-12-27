@@ -162,6 +162,34 @@ def bbox_roi(detection, frame_id, stamp_ns):
     return se.Roi(u_min, v_min, u_max, v_max, frame_id, stamp_ns, se.HEADER, origin='c1_detection')
 
 
+def upper_face_roi(roi):
+    """Select the upper interior of a C1 box for an inclined overhead view."""
+    width, height = roi.u_max - roi.u_min, roi.v_max - roi.v_min
+    return se.Roi(roi.u_min + width // 4, roi.v_min + height // 8,
+                  roi.u_max - width // 4, roi.v_min + 3 * height // 8,
+                  roi.frame_id, roi.stamp_ns, roi.stamp_origin, roi.origin)
+
+
+def estimate_upper_face(robot_id, bundle, roi, settings):
+    """Use the seed plane to bound a second fit, retaining the original depth pixels."""
+    depth, intrinsics = bundle.depth, bundle.intrinsics
+    seed = se.estimate_surface(robot_id, depth, intrinsics, upper_face_roi(roi), settings)
+    clipped = se.clip_roi(roi, intrinsics)
+    if not seed.valid or clipped is None:
+        return seed
+    points, pixels, _ = se.back_project(depth, intrinsics, clipped[0], settings)
+    distance = np.abs((points - seed.center) @ np.asarray(seed.normal))
+    support = pixels[distance <= settings.inlier_distance_m]
+    if len(support) < settings.min_valid_points:
+        return seed
+    # Ignore sparse edge outliers when selecting the bounds. The final plane fit
+    # still checks all pixels, including holes, other surfaces and disconnected parts.
+    lo, hi = np.percentile(support, (4, 96), axis=0).astype(int)
+    face = se.Roi(int(lo[1]), int(lo[0]), int(hi[1]) + 1, int(hi[0]) + 1,
+                  roi.frame_id, roi.stamp_ns, roi.stamp_origin, roi.origin)
+    return se.estimate_surface(robot_id, depth, intrinsics, face, settings)
+
+
 class DetectionDepthLinker:
     # 같은 카메라 RGB-D 묶음 버퍼와 검출 배열 연결기. 스레드 안전하지 않다(호출자가 직렬화). 시각 인자는 정수 ns.
     def __init__(self, settings):
@@ -307,7 +335,7 @@ class DetectionDepthLinker:
         return from_message(message, stamp_ns), []
 
     # 검출 배열 하나를 연결한다. 배열 단위 거부면 (사유 목록, []), 아니면 ([], 검출별 LinkResult 목록)
-    def consume(self, array, now_ns, estimation_settings, robot_id):
+    def consume(self, array, now_ns, estimation_settings, robot_id, *, upper_face=False):
         self.observe_clock(now_ns)
         stamp = array.stamp_ns
         problem = self.identity_problem(stamp, array.frame_id, now_ns)
@@ -342,7 +370,10 @@ class DetectionDepthLinker:
                 results.append(LinkResult(status='REJECTED', reasons=('BBOX_INVALID',), **base))
                 continue
 
-            observation = se.estimate_surface(robot_id, bundle.depth, bundle.intrinsics, roi, estimation_settings)
+            if upper_face and detection.class_id == 'box':
+                observation = estimate_upper_face(robot_id, bundle, roi, estimation_settings)
+            else:
+                observation = se.estimate_surface(robot_id, bundle.depth, bundle.intrinsics, roi, estimation_settings)
             status = 'LINKED' if observation.valid else 'REJECTED'
             results.append(LinkResult(status=status, reasons=tuple(observation.reasons),
                                       observation=observation, **base))

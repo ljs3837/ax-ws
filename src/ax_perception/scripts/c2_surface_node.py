@@ -501,6 +501,9 @@ class C2SurfaceNode(Node):
         self.cfg = parse_config(values, self.get_parameter('use_sim_time').value)
         cfg = self.cfg
         self.planar_height = self.declare_parameter('gazebo_planar_base_height_m', 0.).value
+        self.upper_face = self.declare_parameter('gazebo_box_upper_face', False).value
+        if self.upper_face and not self.planar_height:
+            raise ValueError('CONFIG_INVALID: upper face requires a calibrated simulated base')
         if self.planar_height and not (
                 self.get_parameter('use_sim_time').value and cfg.target_frame == 'map'
                 and 0 < self.planar_height < 1):
@@ -817,7 +820,8 @@ class C2SurfaceNode(Node):
     # 검출 배열 하나 연결 시도. 끝났으면(연결·거부) True, 묶음 대기가 필요하면 False
     def try_consume(self, array, received_wall, now):
         start = time.perf_counter()
-        reasons, results = self.linker.consume(array, now, self.cfg.estimation, self.cfg.robot_id)
+        reasons, results = self.linker.consume(
+            array, now, self.cfg.estimation, self.cfg.robot_id, upper_face=self.upper_face)
         compute_s = time.perf_counter() - start
 
         if reasons == ['NO_MATCHING_FRAME']:

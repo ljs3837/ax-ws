@@ -191,7 +191,7 @@ def prepare_inputs(output, first, second, deck_offset, source_targets, report, p
     cargo = dump(output / 'cargo.json', {box: [BOX_SIZE_M] * 3})
     sample = json.loads((ROOT / 'src/ax_fleet_manager/config/dev_live.json').read_text(encoding='utf-8'))
     task = sample['tasks'][pair_index]
-    task.update(team_id='team_125' + suffix, task_id=task_id, object_id=box,
+    task.update(team_id=f'team_{125 + pair_index}', task_id=task_id, object_id=box,
                 root_execution_id=root_id, source_transfer_id='xfer-' + str(uuid4()),
                 destination_transfer_id='xfer-' + str(uuid4()), input_source_id='issue125_fixture')
     sample['tasks'] = [task]
@@ -384,6 +384,8 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
         profiles[carrier] = profiles[robots[1]]
     args = []
     for robot, values in profiles.items():
+        if os.environ.get('AX_TRANSPORT_STOP_DIAGNOSTICS') == '1':
+            values['/**/a4_safety_gate']['ros__parameters']['stop_diagnostics'] = True
         file = output / f'{robot}-a4.yaml'
         file.write_text(yaml.safe_dump(values), encoding='utf-8')
         args.append(f'{robot}={file}')
@@ -394,7 +396,7 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
            'safety_require_corridor_permit:=true', 'safety_travel_envelope_verified:=true',
            'safety_enable_simulation_arm:=true', 'safety_arm_operation_verified:=true',
            f'safety_fleet_tasks_topic:={TASK_TOPIC}', 'safety_robot_params_files:=' + ','.join(args))
-    wait('Gazebo robots and both A4 nodes ready', lambda: all(r in poses and 'act' in latest[r] for r in robots), 90)
+    wait('Gazebo robots and all A4 nodes ready', lambda: all(r in poses and 'act' in latest[r] for r in robots), 90)
     for manipulator, _ in pairs:
         arm = ActionClient(node, FollowJointTrajectory, f'/ax/{manipulator}/arm_controller/follow_joint_trajectory')
         stack.callback(arm.destroy)

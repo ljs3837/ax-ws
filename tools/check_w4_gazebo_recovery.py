@@ -624,6 +624,18 @@ def wait_for_static_costmap(node, ros_base, wait):
         node.destroy_subscription(source)
 
 
+def receipt_intervals(times, duration):
+    """Inter-arrival statistics in wall seconds, excluding partial boundary gaps."""
+    gaps = sorted(b - a for a, b in zip(times, times[1:]))
+    return {
+        'rate_hz': len(times) / duration,
+        'min_s': gaps[0] if gaps else None,
+        'mean_s': (times[-1] - times[0]) / len(gaps) if gaps else None,
+        'p95_s': gaps[math.ceil(.95 * len(gaps)) - 1] if gaps else None,
+        'max_s': gaps[-1] if gaps else None,
+    }
+
+
 def measure_sensors_with_idle_d2(node, launch, output, robot_ids, report, wait, *, duration):
     store = output / 'd2.sqlite'
     d1 = output / 'd2_navigation'
@@ -713,6 +725,7 @@ def measure_sensors_with_idle_d2(node, launch, output, robot_ids, report, wait, 
         'rtf': (node.get_clock().now().nanoseconds - clock) / 1e9 / (end - start),
         'rtf_5s_windows': rtf_windows,
         'scan_max_gap_s': gaps(scans),
+        'scan_receipts': {key: receipt_intervals(values, end - start) for key, values in scans.items()},
         'scan_samples': {key: len(values) for key, values in scans.items()},
         'observer_scan_max_stamp_age_s': {key: max(values, default=None)
                                           for key, values in scan_stamp_ages.items()},
@@ -720,6 +733,8 @@ def measure_sensors_with_idle_d2(node, launch, output, robot_ids, report, wait, 
         'b4_reasons': safety,
         'b4_invalid_counts': safety_inputs,
         'b4_max_gap_s': gaps(safety_receipts),
+        'b4_receipts': {key: receipt_intervals(values, end - start)
+                        for key, values in safety_receipts.items()},
         'rgbd_health': camera_health,
     }
 

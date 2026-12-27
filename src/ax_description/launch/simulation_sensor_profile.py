@@ -9,13 +9,14 @@ import yaml
 def sensor_profile(package_share, environment=None):
     env = os.environ if environment is None else environment
     name = env.get('AX_SIM_LOW_LOAD_PROFILE', 'false').lower()
-    profiles = {'true': 'low_load_profile.yaml', 'standby': 'rtf1_standby_profile.yaml'}
+    profiles = {'true': 'low_load_profile.yaml', 'standby': 'rtf1_standby_profile.yaml',
+                'handling': 'handling_profile.yaml'}
     if name == 'false':
         profile = {}
     elif name in profiles:
         profile = yaml.safe_load((package_share / 'config' / profiles[name]).read_text(encoding='utf-8'))
     else:
-        raise ValueError('AX_SIM_LOW_LOAD_PROFILE must be false, true or standby')
+        raise ValueError('AX_SIM_LOW_LOAD_PROFILE must be false, true, handling or standby')
 
     lazy = 'true' if profile else env.get('AX_SIM_LAZY_CAMERAS', 'false').lower()
     if lazy not in ('true', 'false'):

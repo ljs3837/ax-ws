@@ -46,9 +46,12 @@ def generate_launch_description():
     nodes = []
 
     for name, namespace, behavior in {nodes!r}:
-        node = LifecycleNode(executable={stub!r}, name=name, namespace=namespace, output="screen",
+        label = (namespace.rstrip("/") + "/" + name) if namespace else "/" + name
+        # lost_events: 노드는 정상 동작하지만 전이 알림이 launch에 도착하지 않는다.
+        lost = [(label + "/transition_event", label + "/lost_event")] if behavior == "lost_events" else []
+        node = LifecycleNode(executable={stub!r}, name=name, namespace=namespace, output="screen", remappings=lost,
                              parameters=[{{"behavior": behavior, "exit_delay_s": 1.0}}])
-        nodes.append((node, (namespace.rstrip("/") + "/" + name) if namespace else "/" + name))
+        nodes.append((node, label))
 
     actions, _ = module.startup_actions(nodes, {timeout!r}, {report!r})
 
@@ -188,13 +191,16 @@ class StartupMonitorLaunch(unittest.TestCase):
         self.assert_domain_free()
         log = open(self.folder / 'launch.log', 'w')
         started = time.monotonic()
-        process = subprocess.Popen(['ros2', 'launch', str(launch)], env=self.env, stdout=log, stderr=subprocess.STDOUT,
+        marker = self.folder / 'all-active'
+        env = dict(self.env, AX_STARTUP_EXIT_MARKER=str(marker))
+        process = subprocess.Popen(['ros2', 'launch', str(launch)], env=env, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=True)
 
         try:
             if wait_active:
                 while time.monotonic() - started < limit_s and process.poll() is None:
                     if read_status(report) == 'active':
+                        marker.touch()
                         break
 
                     time.sleep(0.2)
@@ -234,6 +240,16 @@ class StartupMonitorLaunch(unittest.TestCase):
         self.assertTrue(all(node['state'] == 'active' for node in result['report']['nodes'].values()),
                         self.note(result))
         self.assertIn('모든 노드 활성화', result['log'], self.note(result))
+        self.assertEqual(result['code'], 0, self.note(result))
+        self.assertEqual(result['left'], [], self.note(result))
+
+    # 전이 알림이 유실돼도 실제 상태를 조회해 끝까지 활성화한다.
+    def test_lost_transition_events(self):
+        result = self.run_launch([('map_server', '', 'lost_events'), ('amcl', '/ax/robot_1', 'ok')],
+                                 timeout_s=20.0, wait_active=True)
+
+        self.assertEqual(result['report']['status'], 'active', self.note(result))
+        self.assertIn('전이 알림 유실', result['log'], self.note(result))
         self.assertEqual(result['code'], 0, self.note(result))
         self.assertEqual(result['left'], [], self.note(result))
 

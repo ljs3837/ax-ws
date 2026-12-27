@@ -21,6 +21,8 @@ Gazebo·제어기·B1을 새로 띄우지 않는다.
   - 시작 중(모두 active 전): configure·activate 거절, 무응답(제한시간 초과), 노드 프로세스 종료는 실패 처리.
     실패 노드·단계·사유를 로그와 startup_report(지정 시 JSON)에 남긴 뒤 예외로 launch를 끝낸다.
     launch는 자기가 실행한 프로세스만 정리하고 종료 코드 1을 돌려준다(시뮬레이션·B1·다른 노드는 건드리지 않음).
+    전이 알림이 DDS 발견 경합으로 유실될 수 있어, 끝나지 않은 노드는 RECONCILE_PERIOD_S마다 get_state로 실제 상태를
+    조회해 놓친 전이만 반영한다(조회 전용, 거절·제한시간 판정은 그대로).
   - 활성화 완료 후: 노드 프로세스 종료는 기록만 한다(exit_code·오류 로그, status active 유지, 재시작 없음).
     launch와 다른 노드는 계속 실행되고 그 로봇의 map→odom만 멈춘다.
 - 같은 로봇의 map→odom을 발행하는 SLAM·AMCL이나 다른 map_server가 이미 있으면 시작하지 않는다(TF 발행자는 하나여야 한다).
@@ -49,9 +51,14 @@ from launch.events import matches_action
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import LifecycleNode, Node
 from launch_ros.events.lifecycle import ChangeState, StateTransition
+from launch_ros.ros_adapters import get_ros_node
 from lifecycle_msgs.msg import Transition
+from lifecycle_msgs.srv import GetState
 
 ROBOT_IDS = ("robot_1", "robot_2", "robot_3", "robot_4")
+
+# 시작이 끝나지 않은 노드의 실제 상태를 다시 확인하는 주기(벽시계 s)
+RECONCILE_PERIOD_S = 3.0
 
 # 같은 로봇에 map→odom을 낼 수 있는 노드 이름
 LOCALIZATION_NODES = ("slam_toolbox", "amcl", "localization_supervisor")
@@ -255,6 +262,7 @@ class StartupMonitor:
         self.started = time.monotonic()
         self.status = "starting"
         self.failure = None
+        self.reconciled = set()
         self.nodes = {label: {"state": "unconfigured", "stage": "configure", "transitions": [], "exit_code": None}
                       for label in labels}
 
@@ -294,6 +302,15 @@ class StartupMonitor:
     # 상태 전이 사건을 반영한다. configure 성공이면 activate 이벤트를, 모두 active면 안내를 돌려준다.
     def on_transition(self, label, start, goal, activate):
         entry = self.nodes[label]
+
+        # 상태 조회로 이미 반영한 전이의 알림이 뒤늦게 온 경우: 되돌리거나 activate를 다시 보내지 않는다.
+        if (label, "configuring", "inactive") in self.reconciled and start in ("unconfigured", "configuring"):
+            return []
+
+        if (label, "activating", "active") in self.reconciled and (start, goal) in (
+                ("inactive", "activating"), ("activating", "active")):
+            return []
+
         entry["transitions"].append([self.elapsed(), start, goal])
         entry["state"] = goal
 
@@ -325,6 +342,21 @@ class StartupMonitor:
             return actions
 
         return []
+
+    # get_state로 읽은 실제 상태가 기록보다 앞서면 놓친 전이를 (start, goal)로 돌려준다. 없으면 None.
+    def missed_transition(self, label, actual):
+        stage = self.nodes[label]["stage"]
+
+        if self.status != "starting":
+            return None
+
+        if stage == "configure" and actual == "inactive":
+            return "configuring", "inactive"
+
+        if stage == "activate" and actual == "active":
+            return "activating", "active"
+
+        return None
 
     # 프로세스 종료를 반영한다. 시작 중이면 실패, 시작이 끝난 뒤면 오류로 기록만 한다.
     # shutting_down이면(Ctrl+C·다른 실패로 인한 정리) 종료 코드만 남긴다.
@@ -368,13 +400,14 @@ class CallbackHandler(EventHandler):
         return self.callback(event, context)
 
 
+# 이 노드에 보낼 전이 이벤트
+def change_event(node, transition):
+    return EmitEvent(event=ChangeState(lifecycle_node_matcher=matches_action(node), transition_id=transition))
+
+
 # lifecycle 노드 하나를 감시 대상으로 묶는다: 노드, 상태 전이 처리기, 프로세스 종료 처리기, configure 이벤트.
 def lifecycle_actions(node, label, monitor):
-    # 이 노드에 보낼 전이 이벤트
-    def change(transition):
-        return EmitEvent(event=ChangeState(lifecycle_node_matcher=matches_action(node), transition_id=transition))
-
-    activate = change(Transition.TRANSITION_ACTIVATE)
+    activate = change_event(node, Transition.TRANSITION_ACTIVATE)
 
     return [
         node,
@@ -387,8 +420,41 @@ def lifecycle_actions(node, label, monitor):
             target_action=node,
             on_exit=lambda event, context: monitor.on_exit(label, event.returncode, context.is_shutdown),
         )),
-        change(Transition.TRANSITION_CONFIGURE),
+        change_event(node, Transition.TRANSITION_CONFIGURE),
     ]
+
+
+# 시작이 끝나지 않은 노드의 실제 상태를 주기적으로 조회해, 알림이 유실된 전이를 반영한다. 끝날 때까지 자신을 다시 예약한다.
+# queries: {이름: (GetState 클라이언트, 직전 조회 future)}
+def reconcile(context, nodes, monitor, queries):
+    actions = []
+
+    for node, label in nodes:
+        if monitor.status != "starting" or context.is_shutdown:
+            return actions
+
+        client, future = queries.get(label, (None, None))
+
+        if client is None:
+            client = get_ros_node(context).create_client(GetState, f"{label}/get_state")
+
+        if future is not None and future.done() and future.exception() is None:
+            missed = monitor.missed_transition(label, future.result().current_state.label)
+
+            if missed:
+                actions.append(LogInfo(msg=f"[ax_localization] {label} 전이 알림 유실, 실제 상태로 반영({missed[1]})"))
+                actions.extend(monitor.on_transition(label, *missed,
+                                                     change_event(node, Transition.TRANSITION_ACTIVATE)))
+                monitor.reconciled.add((label, *missed))
+        elif future is not None:
+            client.remove_pending_request(future)
+
+        queries[label] = (client, client.call_async(GetState.Request()) if client.service_is_ready() else None)
+
+    actions.append(TimerAction(period=RECONCILE_PERIOD_S, actions=[OpaqueFunction(
+        function=reconcile, args=[nodes, monitor, queries])]))
+
+    return actions
 
 
 # 노드 목록[(LifecycleNode, 이름)]에 감시를 붙이고 전체 제한시간 타이머를 더한 동작 목록을 만든다.
@@ -401,6 +467,9 @@ def startup_actions(nodes, timeout_s, report=None):
 
     actions.append(TimerAction(period=float(timeout_s),
                                actions=[OpaqueFunction(function=lambda context: monitor.on_timeout())]))
+
+    actions.append(TimerAction(period=RECONCILE_PERIOD_S, actions=[OpaqueFunction(
+        function=reconcile, args=[nodes, monitor, {}])]))
 
     return actions, monitor
 

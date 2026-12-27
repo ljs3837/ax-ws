@@ -303,7 +303,12 @@ class SimClockGateTest(GateTestBase):
             peer.publish_odom(to_time(peer.sim + 0.002), 0.0)
         self.peer.run(0.01, rtf=1.0, extra=one_high)
         self.peer.sim += 0.003
-        self.assertEqual(stopped(self.peer.run(0.3, rtf=1.0)), [])
+        # 이전 tick의 정지 상태가 늦게 도착해도 고속 표본 이후 판정과 구분한다.
+        after_sample = self.peer.sim
+        states = [s for s in self.peer.run(0.3, rtf=1.0)
+                  if stamp_s(s.meta.header.stamp) >= after_sample]
+        self.assertTrue(states)
+        self.assertEqual(stopped(states), [])
         self.assertTrue(stopped(self.peer.run(0.5, rtf=1.0)))
 
     # 늦게 도착한(더 오래된 stamp) 저속 표본이 최신 이동 표본을 덮지 못한다

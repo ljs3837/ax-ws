@@ -1,4 +1,5 @@
-"""격리 Gazebo world의 등록 상자와 C2 표면 관측을 대응시킨다.
+"""
+격리 Gazebo world의 등록 상자와 C2 표면 관측을 대응시킨다.
 
 simulation_only와 map revision을 먼저 확인하고, 일치하는 pose 표본만 C3
 후보 계산에 제공한다. Gazebo 정답 pose를 운영 인식 근거로 직접 사용하지 않는다.

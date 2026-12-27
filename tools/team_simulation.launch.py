@@ -735,6 +735,9 @@ def configure(context):
                                 additional_env={name: c2_threads for name in (
                                     'OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'BLIS_NUM_THREADS')},
                                 parameters=[options['c2_params_file'], {'use_sim_time': True,
+                                    'gazebo_box_upper_face': (
+                                        receipt_source == 'gazebo_surface' and models[robot] == 'AX_1'
+                                        and float(options['gazebo_ax1_camera_base_height_m']) > 0.),
                                     'gazebo_planar_base_height_m': (
                                         float(options['gazebo_ax1_camera_base_height_m'])
                                         if models[robot] == 'AX_1' else 0.)}]))

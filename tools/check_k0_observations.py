@@ -7,6 +7,36 @@ import sqlite3
 import time
 
 
+# The suction tool reports valid=false for a moment when a new sample is ahead of /clock.
+ATTACH_INVALID_GAP_S = 0.5
+
+
+class AttachmentTracker:
+    """Report attachment changes between two valid observations of the same tool session."""
+
+    def __init__(self):
+        self.states = {}
+        self.invalid_since = {}
+
+    def observe(self, message, robot, now):
+        if message.robot_id != robot:
+            self.states.pop(robot, None)
+            return None
+        if not message.meta.valid:
+            self.invalid_since.setdefault(robot, now)
+            return None
+        since = self.invalid_since.pop(robot, None)
+        previous = self.states.get(robot)
+        current = (message.meta.source_session_id, message.attached, message.object_id)
+        self.states[robot] = current
+        if since is not None and now - since > ATTACH_INVALID_GAP_S:
+            return None
+        if previous is None or previous[0] != current[0] or previous[1] == current[1]:
+            return None
+        return dict(source_session_id=current[0], revision=message.meta.revision, attached=current[1],
+                    object_id=current[2] if current[1] else previous[2], after_invalid=since is not None)
+
+
 def compare(observed, expected):
     missing = []
     contradictions = []
@@ -49,7 +79,7 @@ def capture(path, robots, duration):
         node = rclpy.create_node('k0_independent_observer')
         durable = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         recorded = set()
-        attachment = {}
+        attachment = AttachmentTracker()
 
         def write(**event):
             key = json.dumps(event, sort_keys=True)
@@ -73,16 +103,9 @@ def capture(path, robots, duration):
                               attempt_index=item.attempt_index, attempt_kind=item.kind)
 
         def attach(message, robot):
-            if not message.meta.valid or message.robot_id != robot:
-                attachment.pop(robot, None)
-                return
-            current = (message.meta.source_session_id, message.attached, message.object_id)
-            previous = attachment.get(robot)
-            attachment[robot] = current
-            if previous is not None and previous[0] == current[0] and previous[1] != current[1]:
-                write(kind='attach_transition', robot=robot, source_session_id=current[0],
-                      revision=message.meta.revision, attached=current[1],
-                      object_id=current[2] if current[1] else previous[2])
+            event = attachment.observe(message, robot, time.monotonic())
+            if event:
+                write(kind='attach_transition', robot=robot, **event)
 
         def manipulation_state(message, robot, kind, **evidence):
             if message.robot_id == robot:

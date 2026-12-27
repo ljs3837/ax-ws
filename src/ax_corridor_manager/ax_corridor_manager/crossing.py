@@ -1,4 +1,5 @@
-"""검증된 D3 통로 허가를 사용해 D1 주행을 단계적으로 진행한다.
+"""
+검증된 D3 통로 허가를 사용해 D1 주행을 단계적으로 진행한다.
 
 B3 통로 관측과 D3 허가·소유자·revision을 모두 확인한 뒤에만 진입·주행·이탈을
 요청한다. 관측이 stale이거나 허가가 사라지면 주행을 계속하지 않고 정지·실패 상태로
@@ -22,7 +23,8 @@ from tf2_ros import Buffer, TransformListener
 
 
 def stamp_ns(meta):
-    """정규화된 ROS header 시각을 nanosecond로 바꾼다.
+    """
+    정규화된 ROS header 시각을 nanosecond로 바꾼다.
 
     잘못된 sec/nanosec는 0으로 반환해 미래·비정상 시각이 신선한 근거로 사용되지
     않도록 한다.
@@ -34,7 +36,8 @@ def stamp_ns(meta):
 
 
 class Evidence:
-    """ROS 시각과 단조 시각으로 하나의 순서 있는 STATE 근거를 관리한다.
+    """
+    ROS 시각과 단조 시각으로 하나의 순서 있는 STATE 근거를 관리한다.
 
     같은 source session의 revision·stamp가 뒤로 가거나 retired session이 다시 오면
     무시하고, invalid·stale·미래 관측은 통로 허가 근거로 사용하지 않는다.
@@ -63,7 +66,8 @@ class Evidence:
         )
 
     def receive(self, message):
-        """새 관측을 순서대로 반영하고 명시적 invalidation은 기존 근거를 지운다.
+        """
+        새 관측을 순서대로 반영하고 명시적 invalidation은 기존 근거를 지운다.
 
         아직 도착하지 않은 /clock보다 미래인 관측은 즉시 승인하지 않고 pending으로
         보류하여, executor 처리 순서 때문에 안전 기준이 흔들리지 않게 한다.
@@ -127,7 +131,8 @@ class Evidence:
 
 
 class CorridorCrossing:
-    """한 통로의 진입·주행·이탈을 관리하는 D1 executor용 상태 기계다.
+    """
+    한 통로의 진입·주행·이탈을 관리하는 D1 executor용 상태 기계다.
 
     ``advance()``가 관측과 service 응답을 한 단계씩 처리하며, abort·timeout·허가
     상실 시에는 다음 poll에서 정지 절차로 들어간다. grant ID와 corridor revision을
@@ -312,7 +317,8 @@ class CorridorCrossing:
             self._fail(reason)
 
     def advance(self):
-        """현재 관측과 service 응답으로 상태를 한 단계 진행한다.
+        """
+        현재 관측과 service 응답으로 상태를 한 단계 진행한다.
 
         실패한 통로는 허가를 지운 뒤 새 주행으로 바꾸지 않고 실패 상태에 남겨,
         재허가·재관측 없이 작업이 계속되는 안전 우회를 막는다.

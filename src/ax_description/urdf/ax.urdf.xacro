@@ -6,6 +6,7 @@
     <xacro:arg name="sensors_enabled" default="true"/>
     <xacro:arg name="camera_update_rate_hz" default="15"/>
     <xacro:arg name="lidar_update_rate_hz" default="10"/>
+    <xacro:arg name="tof_update_rate_hz" default="30"/>
     <xacro:arg name="camera_width" default="640"/>
     <xacro:arg name="wheel_slip1" default="0.05"/>
     <xacro:arg name="speed_wheel_slip" default="false"/>

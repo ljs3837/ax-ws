@@ -80,7 +80,11 @@ class LaunchScopeTest(unittest.TestCase):
         from launch import LaunchContext
         from launch_ros.actions import Node
 
+        from launch.actions import DeclareLaunchArgument
         context = LaunchContext()
+        for action in ROBOT_TEST.generate_launch_description().entities:
+            if isinstance(action, DeclareLaunchArgument) and action.default_value is not None:
+                action.execute(context)
         context.launch_configurations.update({
             'world': 'planned/ax_warehouse.world', 'test_fixture_world': '', 'robots': '2', 'gui': 'false',
             'controller_config_dir': '', 'tool_attach': 'false', 'sensors': 'true', 'tool': 'epick',

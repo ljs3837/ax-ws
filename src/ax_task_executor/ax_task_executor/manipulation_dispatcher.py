@@ -22,7 +22,8 @@ class ManipulationDispatcher:
     }
 
     def __init__(self, node):
-        """A3 요청을 C4 조작 Action으로 전달할 실행 연결을 준비한다.
+        """
+        A3 요청을 C4 조작 Action으로 전달할 실행 연결을 준비한다.
 
         입력은 상위 A3 노드이며 결과는 C4 Action 결과와 A3 실행 원장으로
         돌아간다. Action client는 지정된 로봇의 C4 서버에만 연결한다.
@@ -37,7 +38,8 @@ class ManipulationDispatcher:
         self._cancelled = set()
 
     def accept(self, request):
-        """상위 작업 요청의 형식과 필수 실행 식별자를 먼저 검사한다.
+        """
+        상위 작업 요청의 형식과 필수 실행 식별자를 먼저 검사한다.
 
         지원하지 않는 작업, 배정·물체·상대 로봇·목표 pose가 없으면 물리
         실행 전에 거부한다. 반환값은 ROS GoalResponse이다.
@@ -68,7 +70,8 @@ class ManipulationDispatcher:
         return CancelResponse.ACCEPT
 
     async def execute(self, handle):
-        """A3 실행을 예약하고 C4 조작 결과를 상위 결과로 변환한다.
+        """
+        A3 실행을 예약하고 C4 조작 결과를 상위 결과로 변환한다.
 
         실행 ID 중복, 오래된 배정, C4 미준비, 취소, 시간 초과와 예외는
         물리 실행을 중단하거나 불확실 결과로 기록한다.

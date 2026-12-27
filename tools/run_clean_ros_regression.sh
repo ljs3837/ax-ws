@@ -4,7 +4,11 @@ set -o pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_TIMEOUT_S="${AX_TEST_TIMEOUT_S:-180}"
-DOMAIN_BASE="${ROS_DOMAIN_ID:-90}"
+DOMAIN_BASE="${ROS_DOMAIN_ID:-20}"
+if [[ ! "$DOMAIN_BASE" =~ ^(0|[1-9][0-9]?|10[01])$ ]]; then
+  echo "Choose a ROS_DOMAIN_ID between 0 and 101 for the isolated Linux test suite" >&2
+  exit 2
+fi
 RESULT_DIR="${AX_REGRESSION_RESULT_DIR:-/tmp/ax_clean_regression}"
 mkdir -p "$RESULT_DIR"
 
@@ -56,13 +60,18 @@ index=0
 
 for test_file in "${TESTS[@]}"; do
   index=$((index + 1))
-  domain=$((DOMAIN_BASE + index))
+  # 파일 수가 늘어도 Linux 임시 포트 범위에 들어가거나 DDS domain 상한을 넘지 않는다.
+  domain=$(((DOMAIN_BASE + index) % 102))
   name="$(basename "$test_file" .py)"
   output="$RESULT_DIR/${name}.log"
   test_timeout_s="$TEST_TIMEOUT_S"
   # A4/B4 sim-clock fixture는 43개 격리 사례를 순차 실행하므로 기본 제한보다 긴 전용 상한을 둔다.
   if [[ "$name" == "test_a4_b4_sim_clock_params_ros" && "$test_timeout_s" -lt 240 ]]; then
     test_timeout_s=240
+  fi
+  # B2의 독립 ROS 프로세스 25개를 차례로 시작하고 종료하는 전체 파일의 상한이다.
+  if [[ "$name" == "test_localization_supervisor" && "$test_timeout_s" -lt 420 ]]; then
+    test_timeout_s=420
   fi
   echo "[$index/${#TESTS[@]}] $test_file (ROS_DOMAIN_ID=$domain, timeout=${test_timeout_s}s)"
   ROS_DOMAIN_ID="$domain" timeout --signal=KILL "${test_timeout_s}s" \

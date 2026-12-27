@@ -26,6 +26,7 @@ import threading
 import time
 from uuid import uuid4
 
+from ax_c4.handoff_executor import HandoffExecutor
 from ax_interfaces.action import ExecuteLocalTask
 from ax_interfaces.msg import AssignmentCheckRequest, AssignmentCheckResponse
 from ax_interfaces.srv import CheckCommandLease
@@ -46,7 +47,7 @@ import rclpy
 from rclpy.action import GoalResponse
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.clock import Clock, ClockType
-from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -206,6 +207,8 @@ class LocalTaskExecutor(MockExecutor):
             self.operational.admitted(handle)
         elif handle.request.task_kind in self.manipulation.TASK_OPERATIONS:
             self.manipulation.admitted(handle)
+        else:
+            return self.admit_mock_goal(handle)
         handle.execute()
 
     async def execute_action(self, handle):
@@ -411,7 +414,7 @@ def main(args=None):
     # 역할: 실행 인자를 받아 노드를 시작하고 종료 시 자원을 정리합니다.
     rclpy.init(args=args)
     node = LocalTaskExecutor()
-    executor = MultiThreadedExecutor(num_threads=node.thread_count())
+    executor = HandoffExecutor(num_threads=node.thread_count())
     executor.add_node(node)
     node.start_lease_thread()
 

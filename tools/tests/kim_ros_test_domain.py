@@ -1,7 +1,5 @@
 """A3·B3·C3·D3 ROS 시험을 전용 범위에서 예약하고 실제 통신 충돌을 검사합니다."""
 import os
-import subprocess
-import sys
 
 import ros_test_domain
 
@@ -13,11 +11,7 @@ DEFAULT_DOMAIN_RANGE = '10-19'
 
 def graph_names(domain, pattern, mode):
     """공용 탐색 코드를 사용하되 탐색 실패를 빈 그래프로 오인하지 않습니다."""
-    env = dict(os.environ, ROS_DOMAIN_ID=str(domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST')
-    result = subprocess.run(
-        [sys.executable, '-c', ros_test_domain.GRAPH_PROBE, pattern, '5.0', mode],
-        env=env, capture_output=True, text=True, check=True, timeout=35)
-    return sorted(set(result.stdout.split()))
+    return ros_test_domain.probe_graph(domain, pattern, 5.0, mode)
 
 
 def setUpModule():

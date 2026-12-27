@@ -9,6 +9,7 @@ from enum import Enum
 
 class TaskPhase(str, Enum):
     """CONFIRM_LOAD 모의 실행의 각 진행·종료 단계를 나타낸다."""
+
     IDLE = 'MOCK_IDLE'
     VALIDATING = 'MOCK_VALIDATING'
     CONFIRMING_LOAD = 'MOCK_CHECKING_LOAD'
@@ -21,6 +22,7 @@ class TaskPhase(str, Enum):
 
 class ConfirmLoadStateMachine:
     """CONFIRM_LOAD 모의 실행의 허용 상태 전이를 관리한다."""
+
     # 순서를 명시한다. 종료 단계에는 출구가 없으므로 다시 성공으로 바꿀 수 없다.
     ALLOWED = {
         # 각 줄은 현재 단계에서 이동할 수 있는 다음 단계입니다. 빈 집합은 종료 단계입니다.

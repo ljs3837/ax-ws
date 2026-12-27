@@ -5,7 +5,7 @@
 #   hang_configure   configure 콜백에서 응답하지 않음(무응답)
 #   fail_activate    activate에서 FAILURE(→ inactive)
 #   exit_configure   configure 중 프로세스 종료(종료 코드 3)
-#   exit_active      active가 된 뒤 exit_delay_s 지나 프로세스 종료(종료 코드 4)
+#   exit_active      전체 활성화 확인 신호를 받은 뒤 프로세스 종료(종료 코드 4)
 import os
 import time
 
@@ -41,7 +41,13 @@ class StubNode(Node):
             return TransitionCallbackReturn.FAILURE
 
         if self.behavior == "exit_active":
-            self.create_timer(self.exit_delay_s, lambda: os._exit(4))
+            marker = os.environ.get("AX_STARTUP_EXIT_MARKER")
+
+            def exit_when_ready():
+                if not marker or os.path.isfile(marker):
+                    os._exit(4)
+
+            self.create_timer(0.05 if marker else self.exit_delay_s, exit_when_ready)
 
         return super().on_activate(state)
 

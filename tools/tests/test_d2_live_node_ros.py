@@ -126,9 +126,10 @@ def test_placement_requires_fresh_stationary_pose_inside_registered_bounds():
         sim = 1. + step * 0.2
         observer.sample = (sim, 9.9, {'box': ((0.5, 0.5, 0.5), (0., 0., 0., 1.))})
         observer.publish(runtime, ClockSnapshot(10., sim))
+    assert [obs.valid for obs in seen] == [False, False, False, True]
     observer.sample = (1.8, 9.9, {'box': ((1.1, 0.5, 0.5), (0., 0., 0., 1.))})
     observer.publish(runtime, ClockSnapshot(10.2, 1.8))
-    assert [obs.valid for obs in seen] == [False, False, False, True]
+    assert len(seen) == 5
     assert not seen[-1].valid
 
 
@@ -419,8 +420,13 @@ class D2LiveNodeRosTest(unittest.TestCase):
         # 그래프: live 노드는 Topic을 발행하지 않는다. 운영 이름·cmd_vel 발행자 없음
         names = dict(self.node.get_node_names_and_namespaces())
         self.assertIn('d2_dev_live', names)
-        published = {name for name, _ in self.node.get_publisher_names_and_types_by_node(
-            'd2_dev_live', '/')}
+        def live_publishers():
+            topics = {name for name, _ in self.node.get_publisher_names_and_types_by_node(
+                'd2_dev_live', '/')}
+            self.assertFalse(topics - {'/rosout', '/parameter_events'}, topics)
+            return topics if len(topics) == 2 else None
+
+        published = self.wait_for(live_publishers, 5., 'D2 live ROS graph discovery')
         self.assertEqual(published, {'/rosout', '/parameter_events'})
         for topic, _ in self.node.get_topic_names_and_types():
             if 'cmd_vel' in topic or topic.startswith('/ax/fleet'):

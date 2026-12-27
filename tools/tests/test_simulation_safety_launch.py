@@ -304,7 +304,9 @@ class SimulationSafetyLaunchTest(unittest.TestCase):
         self.assertEqual(len(robot_test), 1)
         names = {perform_substitutions(context, normalize_to_list_of_substitutions(key))
                  for key, _ in robot_test[0].launch_arguments}
-        self.assertFalse({name for name in names if 'safety' in name or name.endswith('_file')})
+        model_files = {'simulation_manifest_file', 'arm_spawn_profiles_file'}
+        self.assertFalse({name for name in names if 'safety' in name})
+        self.assertFalse({name for name in names if name.endswith('_file')} - model_files)
         self.assertIn('controller_config_dir', names)
         # 로봇별 safety include는 scope를 가진 GroupAction 안에만 있다
         groups = [a for a in actions if isinstance(a, GroupAction)]

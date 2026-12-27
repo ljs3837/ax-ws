@@ -16,7 +16,7 @@ import time
 from uuid import uuid4
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-WORKFLOWS = ('intake-preview', 'intake-prepare', 'intake-qualify', 'intake-transport')
+WORKFLOWS = ('intake-preview', 'intake-prepare', 'intake-overhead', 'intake-qualify', 'intake-transport')
 TEAM_DOMAINS = range(141, 232)
 
 
@@ -76,9 +76,18 @@ def workflow_arguments(workflow, directory, options):
         return _qualification_arguments(directory, options)
     transport = workflow == 'intake-transport'
     required = {'enable_sim_drive': str(transport).lower(), 'enable_sim_arm': str(transport).lower(),
-                'retain_intake_for_transport': str(workflow == 'intake-prepare').lower(),
+                'retain_intake_for_transport': str(workflow in ('intake-prepare', 'intake-overhead')).lower(),
                 'only_intake_tasks': 'true'}
     defaults = {'stage_receipt_sample': 'true'}
+    if workflow == 'intake-overhead':
+        # Fixed rev3 observation fixture only. The arm does not execute a trajectory.
+        required.update(
+            robot_ids='robot_1', c1_robot_id='robot_1', c1_imgsz='576',
+            initial_poses='robot_1=-2.700000,-2.294509,0.68308600',
+            preview_arm_pose_file=str(REPOSITORY / 'tools/fixtures/rev3_overhead_arm.json'),
+            gazebo_start_at_initial_poses='true', gazebo_ax1_camera_base_height_m='0.38908',
+            receipt_observation_source='gazebo_surface', agent_mode='off',
+            stage_receipt_sample='true', receipt_sample_count='1', map_revision='3')
     if transport:
         from install_verified_gazebo_intake import bundle_paths, initialize_bundle
 
@@ -280,7 +289,7 @@ def main():
     parser.add_argument('--domain-id', type=int, help='Use an isolated domain matching a signed SROS2 keystore')
     parser.add_argument('args', nargs='*', help='Arguments passed to the ROS launch')
     args = parser.parse_args()
-    if args.workflow in ('intake-prepare', 'intake-qualify', 'intake-transport') and args.state_dir is None:
+    if args.workflow in ('intake-prepare', 'intake-overhead', 'intake-qualify', 'intake-transport') and args.state_dir is None:
         parser.error('This intake workflow requires an explicit --state-dir')
     directory = args.state_dir.expanduser().resolve() if args.state_dir else Path(mkdtemp(prefix='ax-team-'))
     return run(directory, args.args, workflow=args.workflow, domain_id=args.domain_id, middleware=args.middleware)

@@ -1,4 +1,5 @@
-"""A3 작업 실행 경계를 확인하기 위한 모의 Action 서버.
+"""
+A3 작업 실행 경계를 확인하기 위한 모의 Action 서버.
 
 실제 팔·주행·센서를 구동하지 않고 CONFIRM_LOAD의 수락·취소·재시작·원장
 재사용 경로만 시험한다. 따라서 이 파일의 상태 메시지는 운영 근거가 아니다.
@@ -92,6 +93,7 @@ class MockExecutor(Node):
         self.declare_parameter('mock_delay_s', 0.5)
         # 현재 실행·진행 중 처리·취소 표시(잠금 규칙은 executor_state.py 머리말)
         self.state = state or ExecutorState()
+        self._admitted = {}
         # 상태 메시지 잠금. 메시지 계산·교체만 보호하고 발행은 잠금 밖에서 한다.
         self._status_lock = threading.Lock()
         self.declare_parameter('execution_db', '')
@@ -125,6 +127,7 @@ class MockExecutor(Node):
             execute_callback=self.execute_action,
             goal_callback=self.accept_goal,
             cancel_callback=self.cancel_goal,
+            handle_accepted_callback=self.admit_mock_goal,
             callback_group=self.action_group,
         )
         self.get_logger().info(
@@ -207,17 +210,36 @@ class MockExecutor(Node):
             return CancelResponse.REJECT
         return CancelResponse.ACCEPT
 
+    def admit_mock_goal(self, handle):
+        """실행 코루틴이 대기 중이어도 원래 Goal만 즉시 취소할 수 있게 한다."""
+        execution_id = handle.request.execution.execution_id
+        key = goal_key_of(handle)
+        if not self._has_result(execution_id):
+            done = Future()
+            if self.state.begin(execution_id, key, done) is None:
+                self._admitted[key] = done
+        try:
+            handle.execute()
+        except Exception:
+            done = self._admitted.pop(key, None)
+            if done is not None:
+                self.state.finish(execution_id, key)
+                done.set_result(False)
+            raise
+
     async def execute_action(self, goal_handle):
         """ROS 요청 경로: 기다리는 동안에도 상태 발행·취소·lease 콜백을 처리한다."""
         execution_id = goal_handle.request.execution.execution_id
         goal_key = goal_key_of(goal_handle)
-        done = Future()
+        admitted = self._admitted.pop(goal_key, None)
+        done = admitted if admitted is not None else Future()
         # 같은 작업의 재요청은 기존 완료를 기다립니다. 새 모의 실행을 하나 더 만들지 않습니다.
         # 저장 결과가 있거나 다른 Goal이 처리 중이면 재요청이다.
         # 기존 처리가 끝나기를 기다린 뒤 저장 결과만 돌려주고, 상태 Topic·revision·결과 표시는 다시 발행하지 않는다.
-        running = None if not self._has_result(execution_id) else done
-        if running is None:
-            running = self.state.begin(execution_id, goal_key, done)
+        running = None
+        if admitted is None:
+            running = (done if self._has_result(execution_id)
+                       else self.state.begin(execution_id, goal_key, done))
         if running is not None:
             if running is not done:
                 await running

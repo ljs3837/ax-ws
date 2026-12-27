@@ -314,10 +314,11 @@ class LaunchNodes(unittest.TestCase):
 
         from launch.actions import TimerAction
 
-        # 노드마다 configure 이벤트 1개, 전이·프로세스 종료 처리기 2개, 전체 제한시간 타이머 1개
+        # 노드마다 configure 이벤트 1개, 전이·프로세스 종료 처리기 2개, 전체 제한시간·상태 조회 타이머 각 1개
         self.assertEqual(sum(isinstance(action, EmitEvent) for action in actions), 3)
         self.assertEqual(sum(isinstance(action, RegisterEventHandler) for action in actions), 6)
-        self.assertEqual([action.period for action in actions if isinstance(action, TimerAction)], [60.0])
+        self.assertEqual([action.period for action in actions if isinstance(action, TimerAction)],
+                         [60.0, LAUNCH.RECONCILE_PERIOD_S])
 
 
     # 로봇마다 프레임·입력·초기 위치가 분리되고 공유하는 것은 /map뿐인지 확인한다.

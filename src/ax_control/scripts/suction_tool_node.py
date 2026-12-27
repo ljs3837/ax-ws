@@ -53,11 +53,11 @@ import time
 import uuid
 
 import rclpy
+from ax_c4.handoff_executor import HandoffExecutor
 from ax_interfaces.msg import ActuationState, AttachState
 from ax_interfaces.srv import CheckCommandLease, ToolCommand
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.clock import Clock, ClockType
-from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
@@ -600,7 +600,7 @@ def main():
     rclpy.init()
 
     node = SuctionToolNode()
-    executor = MultiThreadedExecutor(num_threads=4)
+    executor = HandoffExecutor(num_threads=4)
     executor.add_node(node)
 
     try:

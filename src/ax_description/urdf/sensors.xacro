@@ -97,7 +97,7 @@
         <topic>${topic_prefix}/${name}/scan</topic>
         <gz_frame_id>${frame_prefix}${name}_link</gz_frame_id>
         <always_on>true</always_on>
-        <update_rate>30</update_rate>
+        <update_rate>$(arg tof_update_rate_hz)</update_rate>
         <lidar>
           <scan>
             <horizontal>

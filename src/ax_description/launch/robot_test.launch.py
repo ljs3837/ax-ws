@@ -337,7 +337,8 @@ def setup(context):
             'ros2_control_params': str(Path(controller_config_dir, CONTROLLER_FILES[model_filename])) if control else '',
             'ros2_control_common_params': str(common_controllers) if control else ''}
         if manipulator:
-            model_mappings.update({'gripper_model': tool, 'test_payload_mass': test_payload_mass,
+            model_mappings.update({'tof_update_rate_hz': format(float(profile.get('tof_rate_hz', 30.0)), 'g'),
+                                   'gripper_model': tool, 'test_payload_mass': test_payload_mass,
                                    'speed_wheel_slip': ax1_speed_wheel_slip,
                                    'tool_attach': 'true' if tool_attach else 'false'})
         robot_description = xacro.process_file(str(package_share / 'urdf' / model_filename),

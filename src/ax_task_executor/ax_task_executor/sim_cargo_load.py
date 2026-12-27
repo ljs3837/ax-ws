@@ -1,4 +1,5 @@
-"""Gazebo pose·접촉 근거로 AX2 적재판의 상자 상태를 확인한다.
+"""
+Gazebo pose·접촉 근거로 AX2 적재판의 상자 상태를 확인한다.
 
 시험용 Gazebo 관측을 A3 LoadState로 변환하며, 실제 적재 센서나 물리 정지
 판정의 대체가 아니다. 유효한 pose·contact·TF가 모두 맞을 때만 상태를 신뢰한다.
@@ -142,7 +143,8 @@ class SimCargoLoad(Node):
                 if deck.startswith(self.robot + '::') and 'cargo_contact_collision' in deck:
                     objects.add(box.split('::', 1)[0])
         with self.lock:
-            record_sample(self.contacts, stamp_ns(message.header.stamp), monotonic(), objects, objects)
+            record_sample(
+                self.contacts, stamp_ns(message.header.stamp), monotonic(), objects, objects)
 
     def publish_state(self):
         with self.lock:

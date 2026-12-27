@@ -113,6 +113,26 @@ class ExactLink(unittest.TestCase):
     def array(self, stamp, detections, frame=FRAME):
         return link.DetectionArray(ns(stamp), frame, tuple(detections))
 
+    def test_upper_face_retains_detection_time_and_image_coordinates(self):
+        roi = link.bbox_roi(link.Detection(0, 320., 420., 88., 120., 'box', .9, False), FRAME, ns(10.))
+        face = link.upper_face_roi(roi)
+        self.assertEqual((face.u_min, face.v_min, face.u_max, face.v_max), (298, 375, 342, 405))
+        self.assertEqual((face.frame_id, face.stamp_ns, face.origin), (FRAME, ns(10.), 'c1_detection'))
+
+    def test_upper_face_refits_the_measured_extent(self):
+        self.assertEqual(self.add(10.0, 10.05), (True, []))
+        array = self.array(10., [inner(0, self.boxes[0])])
+        problems, results = self.linker.consume(array, ns(10.3), TEST_SETTINGS, 'robot_1', upper_face=True)
+        self.assertEqual(problems, [])
+        observation = results[0].observation
+        self.assertTrue(observation.valid)
+        roi = link.bbox_roi(array.detections[0], FRAME, ns(10.))
+        seed = link.upper_face_roi(roi)
+        left, top, right, bottom = observation.quality['roi_used']
+        self.assertTrue(roi.u_min <= left < seed.u_min < seed.u_max < right <= roi.u_max)
+        self.assertTrue(roi.v_min <= top < seed.v_min < seed.v_max < bottom <= roi.v_max)
+        self.assertAlmostEqual(observation.center[2], 1.0, delta=.005)
+
     def test_exact_stamp_and_frame_link_each_bbox(self):
         self.assertEqual(self.add(10.0, 10.05), (True, []))
         problems, results = self.consume(self.array(10.0, (inner(0, self.boxes[0]), inner(1, self.boxes[1]))), 10.3)

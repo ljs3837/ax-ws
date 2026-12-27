@@ -18,7 +18,6 @@ import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.clock import Clock, ClockType
-from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
@@ -50,6 +49,7 @@ from .c4_state_machine import (
     Phase,
     Validation,
 )
+from .handoff_executor import HandoffExecutor
 from .trajectory_catalog import TrajectoryCatalog
 
 
@@ -1155,7 +1155,7 @@ def main(args=None):
 
     rclpy.init(args=args)
     node = ManipulateObjectServer()
-    executor = MultiThreadedExecutor(num_threads=4)
+    executor = HandoffExecutor(num_threads=4)
     executor.add_node(node)
     try:
         executor.spin()

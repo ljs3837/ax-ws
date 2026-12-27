@@ -262,16 +262,22 @@ class LiveBridge:
             'deadline': now + self.reconcile_timeout_s, 'timed_out': False,
         }
 
+    def _record_timeout(self, robot_id, pending):
+        if pending['timed_out']:
+            return
+        pending['timed_out'] = True
+        execution_id = pending['execution_id']
+        self.reconcile_timed_out.add(execution_id)
+        self.note(pending['task_id'], 'RECONCILE_TIMEOUT', execution_id=execution_id,
+                  robot_id=robot_id, timeout_s=self.reconcile_timeout_s)
+
     # 진행 중 재대조 확인. 기한이 지나면 해당 D1 조회만 끝내고 실행은 원장에 유지한다.
     def _check_pending(self, robot_id, pending, now):
         task_id, execution_id = pending['task_id'], pending['execution_id']
 
         if not pending['future'].done():
             if now >= pending['deadline'] and not pending['timed_out']:
-                pending['timed_out'] = True
-                self.reconcile_timed_out.add(execution_id)
-                self.note(task_id, 'RECONCILE_TIMEOUT', execution_id=execution_id,
-                          robot_id=robot_id, timeout_s=self.reconcile_timeout_s)
+                self._record_timeout(robot_id, pending)
                 abandon = getattr(self.clients[robot_id], 'abandon_reconciliation', None)
                 if callable(abandon):
                     try:
@@ -301,6 +307,9 @@ class LiveBridge:
                     outcome = recorded['outcome']
             except (RuntimeError, ValueError, sqlite3.Error, StoreError):
                 pass
+        # D1 타이머가 D2 poll보다 먼저 Future를 완료할 수도 있다.
+        if outcome == 'RECONCILE_TIMEOUT':
+            self._record_timeout(robot_id, pending)
         self.note(task_id, 'RECONCILE_INCONCLUSIVE', execution_id=execution_id, state=state,
                   d1_outcome=outcome, attempt=self.reconcile_attempts[execution_id])
         if self.reconcile_attempts[execution_id] < self.reconcile_max_attempts:
