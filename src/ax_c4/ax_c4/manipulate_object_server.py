@@ -640,12 +640,17 @@ class ManipulateObjectServer(Node):
         if self.base_tf is None or anchor is None:
             return False
         try:
+            now = self.get_clock().now().nanoseconds
             stamped = self.base_tf.lookup_transform("map", f"{robot_id}/base_link", Time())
-        except TransformException:
+            if Time.from_msg(stamped.header.stamp).nanoseconds > now:
+                # Odometry can arrive before the /clock tick it belongs to. Compare the pose at now.
+                stamped = self.base_tf.lookup_transform("map", f"{robot_id}/base_link", Time(nanoseconds=now))
+        except TransformException as error:
+            self.get_logger().warning(f"Base anchor of {robot_id}: {error}")
             return False
         stamp = stamped.header.stamp.sec * 10**9 + stamped.header.stamp.nanosec
-        now = self.get_clock().now().nanoseconds
         if stamp <= 0 or not 0 <= now - stamp <= int(self.state_ttl_s * 1e9):
+            self.get_logger().warning(f"Base anchor of {robot_id}: pose age {(now - stamp) / 1e9:.3f} s")
             return False
         position, orientation = anchor
         p, q = stamped.transform.translation, stamped.transform.rotation
@@ -654,7 +659,12 @@ class ManipulateObjectServer(Node):
             return False
         rotation_error = min(math.dist(current_rotation, orientation),
                              math.dist(current_rotation, [-value for value in orientation]))
-        return math.dist((p.x, p.y), position[:2]) <= .025 and rotation_error <= .015
+        moved = math.dist((p.x, p.y), position[:2])
+        if moved <= .025 and rotation_error <= .015:
+            return True
+        self.get_logger().warning(
+            f"Base anchor of {robot_id}: moved {moved:.4f} m, rotation {rotation_error:.4f}")
+        return False
 
     def _call_arm(self, goal: GoalSnapshot, goal_handle, execution, segment=None,
                   *, expected_attachment=None, anchors=()) -> tuple[bool, str]:

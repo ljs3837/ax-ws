@@ -208,15 +208,15 @@
       "kind": "workstation",
       "bounds": [
         13.8,
-        -2.0,
+        -3.3,
         17.8,
-        2.0
+        2.5
       ],
       "world_bounds": [
         7.0,
-        -2.0,
+        -3.3,
         11.0,
-        2.0
+        2.5
       ],
       "basis": "SDF destination_unload_zone 바닥 표시 상자(충돌 없음). 접근 조건·용량은 D2 확인 전"
     },

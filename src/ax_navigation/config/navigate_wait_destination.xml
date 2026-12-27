@@ -7,9 +7,14 @@
       <SubTree ID="DriveToWait" _autoremap="true" goal="{approach}" path="{approach_path}"
                goal_checker="wait_goal_checker" progress_checker="progress_checker"
                follow_error="{approach_follow_error}"/>
-      <SubTree ID="DriveToWait" _autoremap="true" path="{initial_path}"
-               goal_checker="destination_goal_checker" progress_checker="wait_correction_progress"
-               follow_error="{initial_follow_error}"/>
+      <Script code="initial_follow_error := 0"/>
+      <Fallback>
+        <SubTree ID="DriveToWait" _autoremap="true" path="{initial_path}"
+                 goal_checker="destination_goal_checker" progress_checker="wait_correction_progress"
+                 follow_error="{initial_follow_error}"/>
+        <!-- The last few millimetres can be below what the wheels resolve. The stationary check decides. -->
+        <ScriptCondition code="initial_follow_error == 105"/>
+      </Fallback>
       <VerifyWaitingPose goal="{goal}" destination="true" allow_correction="true"
                          needs_correction="{needs_correction}"/>
       <IfThenElse>

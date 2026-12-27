@@ -29,6 +29,11 @@ STATE_QOS = QoSProfile(
 
 def recent_robot_x(buffer, robot, now_ns):
     """Read the robot's map x from a valid transform less than a second old."""
+    transform = recent_robot_transform(buffer, robot, now_ns)
+    return None if transform is None else transform.translation.x
+
+
+def recent_robot_transform(buffer, robot, now_ns):
     if now_ns <= 0:
         return None
     frame = f'{robot}/base_link'
@@ -40,9 +45,8 @@ def recent_robot_x(buffer, robot, now_ns):
     except TransformException:
         return None
     sample = Time.from_msg(pose.header.stamp).nanoseconds
-    x = pose.transform.translation.x
-    if math.isfinite(x) and sample > 0 and 0 <= now_ns - sample < 1_000_000_000:
-        return x
+    if math.isfinite(pose.transform.translation.x) and sample > 0 and 0 <= now_ns - sample < 1_000_000_000:
+        return pose.transform
     return None
 
 

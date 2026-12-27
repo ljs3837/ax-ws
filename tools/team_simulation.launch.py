@@ -836,6 +836,7 @@ def configure(context):
                      require_intake_post_contact=options['execute_post_contact'],
                      transporter_first_at_destination=options['transporter_first_at_destination'],
                      corridor_regions_file=options['regions_file'],
+                     station_docking='true',
                      corridor_policy_file=options['grant_policy_file'])
         ready.append(launch_file('ax_fleet_manager', 'd2_live_dev.launch.py', robot_ids=ids,
                                  map_revision=map_revision, output_topic=TASK_TOPIC, **files,

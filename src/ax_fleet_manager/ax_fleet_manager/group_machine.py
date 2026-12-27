@@ -56,11 +56,13 @@ class _Context:
     """사건 하나를 처리하는 동안의 작업 공간(다음 상태·효과·사유)."""
 
     # 다음 상태 복사본과 시각을 보관한다
-    def __init__(self, state, now, limits, *, source_pick_ready=True, dispatch_blocker=''):
+    def __init__(self, state, now, limits, *, source_pick_ready=True, unload_place_ready=True,
+                 dispatch_blocker=''):
         self.s = state
         self.now = now
         self.limits = limits
         self.source_pick_ready = source_pick_ready
+        self.unload_place_ready = unload_place_ready
         self.dispatch_blocker = dispatch_blocker
         self.effects = []
         self.reasons = []
@@ -307,7 +309,8 @@ def _gate(ctx, plan_step):
         return (s.transfer_state == gm.TRANSFER_LOCKED
                 and s.transfer_id == s.spec.destination_transfer_id
                 and _both_stopped(ctx, anchor)
-                and _fresh_is(ctx, 'LOAD', t, gm.LOAD_STOWED, anchor, obj))
+                and _fresh_is(ctx, 'LOAD', t, gm.LOAD_STOWED, anchor, obj)
+                and ctx.unload_place_ready)
 
     if key in ('unload_retract', 'unload_confirm_empty'):
         return s.transfer_state == gm.TRANSFER_IN_PROGRESS
@@ -842,9 +845,10 @@ def _dispatch_event(ctx, event):
 
 
 # 사건 하나를 적용해 다음 상태·명령 의도·사유를 돌려준다
-def apply_event(state, event, now, limits=EngineLimits(), *, source_pick_ready=True, dispatch_blocker=''):
+def apply_event(state, event, now, limits=EngineLimits(), *, source_pick_ready=True, unload_place_ready=True,
+                dispatch_blocker=''):
     ctx = _Context(state.copy(), now, limits, source_pick_ready=source_pick_ready,
-                   dispatch_blocker=dispatch_blocker)
+                   unload_place_ready=unload_place_ready, dispatch_blocker=dispatch_blocker)
     s = ctx.s
 
     # sim time 역행은 지속 차단(리셋 등은 실제 상대 재대조 전까지 해제하지 않음)

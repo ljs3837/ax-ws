@@ -1,0 +1,133 @@
+"""Straight entry and exit legs of a work station, without ROS transport."""
+import math
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'src/ax_fleet_manager'), str(ROOT / 'src/ax_corridor_manager')]
+
+from builtin_interfaces.msg import Time as Stamp
+from rclpy.time import Time
+
+from ax_fleet_manager.station_docking import ALIGN_DISTANCE_M, StationRoute, lined_up
+
+STOP = dict(x=14.4, y=0., yaw=0.)
+SOURCE = dict(x=-3.15, y=-3.6, yaw=0.)
+
+
+class Navigation:
+    robot = 'robot_1'
+
+    def __init__(self):
+        self.goals, self.state, self.stopped, self.inhibited = [], 'ACTIVE', False, []
+
+    def submit(self, **goal):
+        self.goals.append(goal)
+        self.state, self.stopped = 'ACTIVE', False
+
+    def get_execution(self, _):
+        return dict(state=self.state)
+
+    def recovery_status(self, _):
+        return dict(stopped_after_terminal=self.stopped)
+
+    def inhibit_execution(self, key, reason):
+        self.inhibited.append((key, reason))
+        self.state = 'UNKNOWN'
+
+
+class Corridor:
+    corridor_wait_s = 2.5
+    failure = ''
+
+    def __init__(self):
+        self.steps, self.aborted, self.closed = ['approaching', 'crossing', 'ready'], '', False
+
+    def advance(self):
+        return 'failed' if self.aborted else self.steps.pop(0)
+
+    def abort(self, reason):
+        self.aborted = self.failure = reason
+
+    def close(self):
+        self.closed = True
+
+
+def make(pose, target=STOP, corridor=None, age=0., others=(), **options):
+    navigation = Navigation()
+
+    def lookup(_, frame, __):
+        name = frame.split('/')[0]
+        point = pose if name == 'robot_1' else dict(others)[name]
+        return SimpleNamespace(
+            header=SimpleNamespace(stamp=Stamp(sec=10)), transform=SimpleNamespace(
+                translation=SimpleNamespace(x=point['x'], y=point['y']),
+                rotation=SimpleNamespace(x=0., y=0., z=math.sin(point['yaw'] / 2), w=math.cos(point['yaw'] / 2))))
+
+    clock = SimpleNamespace(now=lambda: Time(seconds=10 + age))
+    intent = SimpleNamespace(execution=dict(execution_id='run', assignment_id='asg', assignment_generation=1))
+    route = StationRoute(SimpleNamespace(lookup_transform=lookup), clock, navigation, intent, target,
+                         [('MANIPULATOR', SOURCE)], lambda: corridor,
+                         robots=('robot_1', *dict(others)), **options)
+    return route, navigation
+
+
+def test_leaves_straight_then_crosses_then_lines_up_behind_the_stop():
+    corridor = Corridor()
+    route, navigation = make(dict(x=-3.1, y=-3.62, yaw=.02), corridor=corridor)
+    assert route.advance() == 'leaving'
+    leave, = navigation.goals
+    assert leave['execution_id'] == 'run:station-exit' and leave['precise_stop'] == 'leave'
+    assert leave['yaw'] == pytest.approx(.02) and leave['x'] == pytest.approx(-.90, abs=.01)
+    navigation.state = 'ARRIVED'
+    assert route.advance() == 'leaving' and len(navigation.goals) == 1  # moving robots stay on this leg
+    navigation.stopped = True
+    assert [route.advance() for _ in range(4)] == ['routing', 'routing', 'routing', 'aligning']
+    align = navigation.goals[-1]
+    assert align['execution_id'] == 'run:station-align' and align['precise_stop'] == 'destination'
+    assert (align['x'], align['y'], align['yaw']) == (pytest.approx(14.4 - ALIGN_DISTANCE_M), 0., 0.)
+    navigation.state, navigation.stopped = 'ARRIVED', True
+    assert route.advance() == 'ready' and route.corridor_wait_s == 2.5
+
+
+def test_already_lined_up_robot_needs_no_extra_leg():
+    route, navigation = make(dict(x=13.3, y=.03, yaw=-.02))
+    assert route.advance() == 'ready' and not navigation.goals
+    assert not lined_up(dict(x=13.3, y=.2, yaw=0.), STOP) and not lined_up(dict(x=13.3, y=0., yaw=.2), STOP)
+    assert not lined_up(dict(x=14.6, y=0., yaw=0.), STOP)
+
+
+def test_failed_leg_stale_pose_and_abort_do_not_become_ready():
+    route, navigation = make(dict(x=-3.15, y=-3.6, yaw=0.))
+    route.advance()
+    navigation.state = 'ABORTED'
+    assert route.advance() == 'failed' and 'ABORTED' in route.failure
+
+    route, navigation = make(dict(x=-3.15, y=-3.6, yaw=0.), age=2.)
+    assert route.advance() == 'leaving' and not navigation.goals
+    route.pose_deadline = 0.
+    assert route.advance() == 'failed'
+
+    route, navigation = make(dict(x=-3.15, y=-3.6, yaw=0.))
+    route.advance()
+    route.abort('HOLD')
+    assert navigation.inhibited == [('run:station-exit', 'HOLD')] and route.advance() == 'failed'
+
+    corridor = Corridor()
+    route, navigation = make(dict(x=5., y=-3., yaw=0.), corridor=corridor)
+    route.advance(), route.advance()
+    route.abort('HOLD')
+    assert corridor.aborted == 'HOLD' and route.advance() == 'failed' and not navigation.goals
+    route.close()
+    assert corridor.closed
+
+
+def test_exit_waits_until_the_lane_ahead_is_free():
+    here, ahead = dict(x=-3.15, y=-3.6, yaw=0.), dict(x=-.2, y=-3.6, yaw=0.)
+    route, navigation = make(here, others={'robot_3': ahead})
+    assert route.advance() == 'leaving' and route.waiting == 'EXIT_LANE_OCCUPIED' and not navigation.goals
+    ahead.update(x=12.)
+    assert route.advance() == 'leaving' and len(navigation.goals) == 1

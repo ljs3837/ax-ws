@@ -1,11 +1,13 @@
 # Experimental Gazebo transport profile. Two physics steps per 100 Hz control cycle.
 # Every rendered sensor update stalls the simulation in WSL, so the lidar and ToF share one rate and
 # the camera uses a divisor of it. Misaligned 25/30/3 Hz rates ran four robots at about 0.44x real time.
+# The approximate PGS solver gives a parked AX_1 one-step column speed spikes of 0.011-0.018 rad/s
+# (13 in 38 s of holding still; none with these DART defaults), above the 0.01 rad/s stop criterion.
 camera_width: 320
 camera_rate_hz: 2.5
 lidar_rate_hz: 10
 tof_rate_hz: 10
 physics_step_ms: 5
-collision_detector: bullet
-solver_type: pgs
+collision_detector: ode
+solver_type: dantzig
 battery_pose_hz: 60

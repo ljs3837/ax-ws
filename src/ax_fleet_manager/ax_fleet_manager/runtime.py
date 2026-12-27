@@ -135,11 +135,12 @@ class GroupRuntime:
     def __init__(self, store, ports, clock, map_revision, locations,
                  mode=gm.MODE_DEVELOPMENT_MOCK, max_tasks=64, live_kinds=(),
                  limits=EngineLimits(), source_pick_ready=None, resume_queued_intake=False,
-                 dispatch_blocker=None):
+                 dispatch_blocker=None, unload_place_ready=None):
         self.store = store
         self.ports = ports
         self.clock = clock
         self.source_pick_ready = source_pick_ready
+        self.unload_place_ready = unload_place_ready
         self.dispatch_blocker = dispatch_blocker
         self.registry = GroupRegistry(map_revision, locations, max_tasks=max_tasks, mode=mode,
                                       live_kinds=live_kinds, limits=limits)
@@ -353,7 +354,9 @@ class GroupRuntime:
         if isinstance(event, StartTask) and not self.start_dependencies_ready(previous):
             return Decision(previous, (), ('WAITING_APPROVED_PREDECESSOR',))
         ready = self.source_pick_ready is None or self.source_pick_ready(previous)
+        unload_ready = self.unload_place_ready is None or self.unload_place_ready(previous)
         decision = self.registry.evaluate(task_id, event, now, source_pick_ready=ready,
+                                          unload_place_ready=unload_ready,
                                           dispatch_blocker=self._dispatch_block_reason(previous, now))
 
         if observation_only(previous, event, decision):

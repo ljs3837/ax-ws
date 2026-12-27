@@ -1,0 +1,13 @@
+<!-- One straight, already lined-up entry or exit between a shelf and the partner robot. -->
+<root BTCPP_format="4" main_tree_to_execute="Dock">
+  <BehaviorTree ID="Dock">
+    <Sequence>
+      <HandoffSegment goal="{goal}" map_path="{global_segment}" local_path="{segment}"
+                      toward_goal="true" max_distance="2.4"/>
+      <IsPathValid path="{global_segment}"/>
+      <FollowPath path="{segment}" controller_id="FollowWait" goal_checker_id="destination_goal_checker"
+                  progress_checker_id="wait_correction_progress"/>
+      <HandoffSegment goal="{goal}" verify="true" toward_goal="true"/>
+    </Sequence>
+  </BehaviorTree>
+</root>

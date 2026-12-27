@@ -92,7 +92,8 @@ class GroupRegistry:
         return None
 
     # 사건 하나를 평가한다(반영하지 않음). runtime은 원장 기록 후 commit한다
-    def evaluate(self, task_id, event, now, *, source_pick_ready=True, dispatch_blocker=''):
+    def evaluate(self, task_id, event, now, *, source_pick_ready=True, unload_place_ready=True,
+                 dispatch_blocker=''):
         state = self.states[task_id]
 
         if isinstance(event, AssignRoles):
@@ -101,7 +102,7 @@ class GroupRegistry:
                 return Decision(state.copy(), (), (conflict,))
 
         return apply_event(state, event, now, self.limits, source_pick_ready=source_pick_ready,
-                           dispatch_blocker=dispatch_blocker)
+                           unload_place_ready=unload_place_ready, dispatch_blocker=dispatch_blocker)
 
     # 평가 결과 상태를 반영한다
     def commit(self, task_id, state):

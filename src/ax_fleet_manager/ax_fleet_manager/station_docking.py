@@ -1,0 +1,167 @@
+"""Straight entry and exit legs for work stations where two robots stand side by side."""
+import math
+
+from ax_corridor_manager.manager import boottime
+from ax_corridor_manager.node import recent_robot_transform
+
+from .execution_ids import STATION_ALIGN_SUFFIX, STATION_EXIT_SUFFIX
+
+# Neither robot can turn between its neighbour and the shelf, and B4 forbids turning while anything is
+# within 1.0 m of a lidar. These distances keep the shelf and the partner outside that range in a turn.
+ALIGN_DISTANCE_M = 2.1
+EXIT_DISTANCE_M = 2.25
+LANE_HALF_WIDTH_M = 1.0
+LANE_MARGIN_M = 1.7
+LEG_TIMEOUT_S = 240.
+TERMINAL = ('ARRIVED', 'ABORTED', 'CANCELED', 'REJECTED', 'UNKNOWN')
+
+
+def relative(pose, target):
+    """Target displacement along and across the robot heading, and the heading difference."""
+    dx, dy = target['x'] - pose['x'], target['y'] - pose['y']
+    c, s = math.cos(pose['yaw']), math.sin(pose['yaw'])
+    return dx * c + dy * s, dy * c - dx * s, math.remainder(target['yaw'] - pose['yaw'], 2 * math.pi)
+
+
+def lined_up(pose, target):
+    """The direct segment can be driven from here without another manoeuvre."""
+    ahead, side, angle = relative(pose, target)
+    return -.05 < ahead <= ALIGN_DISTANCE_M + .1 and abs(side) < .06 and abs(angle) < .05
+
+
+class StationRoute:
+    """Leave the present stop, use the corridor route if there is one, then line up with the next stop."""
+
+    def __init__(self, buffer, clock, navigation, intent, target, stops, corridor_route,
+                 *, robots=()):
+        self.buffer, self.clock, self.navigation = buffer, clock, navigation
+        self.execution, self.target, self.stops = intent.execution, target, stops
+        self.make_route, self.route = corridor_route, None
+        self.robots = robots
+        self.waiting = ''
+        self.phase, self.leg, self.failure, self.interrupted = 'leaving', None, '', False
+        self.pose_deadline = boottime() + 2.
+
+    @property
+    def corridor_wait_s(self):
+        return self.route.corridor_wait_s if self.route is not None else None
+
+    def _pose(self, robot=None):
+        item = recent_robot_transform(self.buffer, robot or self.navigation.robot, self.clock.now().nanoseconds)
+        if item is None:
+            return None
+        p, q = item.translation, item.rotation
+        return dict(x=p.x, y=p.y, yaw=math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y**2 + q.z**2)))
+
+    def _lane_blocked(self, pose, length):
+        """Another robot stands in the straight lane ahead, or its position is unknown."""
+        for robot in self.robots:
+            if robot == self.navigation.robot:
+                continue
+            other = self._pose(robot)
+            if other is None:
+                return True
+            ahead, side, _ = relative(pose, other)
+            if 0 < ahead < length + LANE_MARGIN_M and abs(side) < LANE_HALF_WIDTH_M:
+                return True
+        return False
+
+    def _exit_goal(self, pose):
+        for _, stop in self.stops:
+            ahead, side, angle = relative(stop, pose)
+            if math.hypot(ahead, side) < .2 and abs(angle) < .15:
+                distance = EXIT_DISTANCE_M - ahead
+                return dict(x=pose['x'] + distance * math.cos(pose['yaw']),
+                            y=pose['y'] + distance * math.sin(pose['yaw']), yaw=pose['yaw'])
+        return None
+
+    def _fail(self, reason):
+        self.failure, self.phase = self.failure or reason, 'failed'
+        return self.phase
+
+    def _submit(self, suffix, goal, stop_profile):
+        self.leg = self.execution['execution_id'] + suffix
+        self.leg_deadline = boottime() + LEG_TIMEOUT_S
+        try:
+            self.navigation.submit(execution_id=self.leg, assignment_id=self.execution['assignment_id'],
+                                   assignment_generation=self.execution['assignment_generation'],
+                                   precise_stop=stop_profile, **goal)
+        except (RuntimeError, ValueError) as error:
+            self._fail(f'STATION_LEG_SUBMIT:{error}')
+
+    def _leg_finished(self):
+        """Return true only after arrival and a confirmed stop."""
+        row = self.navigation.get_execution(self.leg)
+        state = row['state'] if row else 'UNKNOWN'
+        if state not in TERMINAL:
+            if boottime() >= self.leg_deadline:
+                self.abort('STATION_LEG_TIMEOUT')
+            return False
+        if state != 'ARRIVED':
+            self._fail(f'STATION_LEG_{state}')
+            return False
+        return self.navigation.recovery_status(self.leg)['stopped_after_terminal']
+
+    def advance(self):
+        if self.interrupted and self.phase in ('leaving', 'aligning'):
+            return self._fail(self.failure)
+        if self.phase in ('leaving', 'aligning') and self.leg is not None:
+            if not self._leg_finished():
+                return self.phase
+            self.leg = None
+            self.phase = 'routing' if self.phase == 'leaving' else 'ready'
+        elif self.phase == 'leaving':
+            pose = self._pose()
+            if pose is None:
+                return self._fail('STATION_POSE_UNAVAILABLE') if boottime() >= self.pose_deadline else self.phase
+            if lined_up(pose, self.target):
+                self.phase = 'ready'
+            else:
+                goal = self._exit_goal(pose)
+                if goal is None:
+                    self.phase = 'routing'
+                elif self._lane_blocked(pose, math.hypot(goal['x'] - pose['x'], goal['y'] - pose['y'])):
+                    self.waiting = 'EXIT_LANE_OCCUPIED'
+                else:
+                    self.waiting = ''
+                    self._submit(STATION_EXIT_SUFFIX, goal, 'leave')
+        elif self.phase == 'routing':
+            if self.interrupted and self.route is None:
+                return self._fail(self.failure)
+            if self.route is None:
+                self.route = self.make_route()
+            progress = 'ready' if self.route is None else self.route.advance()
+            if progress == 'failed':
+                return self._fail(self.route.failure or 'D3_ROUTE_FAILED')
+            if progress == 'ready':
+                if self.interrupted:
+                    return self._fail(self.failure)
+                pose = self._pose()
+                if pose is not None and lined_up(pose, self.target):
+                    self.phase = 'ready'
+                    return self.phase
+                self.phase = 'aligning'
+                self._submit(STATION_ALIGN_SUFFIX, dict(
+                    x=self.target['x'] - ALIGN_DISTANCE_M * math.cos(self.target['yaw']),
+                    y=self.target['y'] - ALIGN_DISTANCE_M * math.sin(self.target['yaw']),
+                    yaw=self.target['yaw']), 'destination')
+        return self.phase
+
+    def abort(self, reason):
+        if self.phase in ('ready', 'failed') or self.interrupted:
+            return
+        self.interrupted, self.failure = True, reason
+        if self.phase == 'routing' and self.route is not None:
+            self.route.abort(reason)
+        elif self.leg is not None:
+            self.navigation.inhibit_execution(self.leg, reason)
+
+    def inhibit_owned_goals(self, reason):
+        if self.leg is not None:
+            self.navigation.inhibit_execution(self.leg, reason)
+        if self.route is not None:
+            self.route.inhibit_owned_goals(reason)
+
+    def close(self):
+        if self.route is not None:
+            self.route.close()

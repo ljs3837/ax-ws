@@ -93,7 +93,12 @@ class NavigationConfig(unittest.TestCase):
         destination = ET.parse(ROOT/'src/ax_navigation/config/navigate_wait_destination.xml')
         self.assertEqual(destination.find('include').get('path'), 'navigate_wait.xml')
         self.assertIsNotNone(destination.find('.//WaitingApproachPose'))
-        final_goal = destination.findall('.//BehaviorTree/Sequence/SubTree')[1].get('goal_checker')
+        final_approach = destination.find('.//BehaviorTree/Sequence/Fallback')
+        final_goal = final_approach.find('SubTree').get('goal_checker')
+        self.assertEqual(final_approach.find('ScriptCondition').get('code'), 'initial_follow_error == 105')
+        # A stalled approach is still judged by the stationary pose check.
+        steps = list(destination.find('.//BehaviorTree/Sequence'))
+        self.assertEqual(steps[steps.index(final_approach) + 1].tag, 'VerifyWaitingPose')
         self.assertLess(controller[final_goal]['xy_goal_tolerance'], goal['xy_goal_tolerance'])
         self.assertEqual(action.get('progress_checker_id'), '{progress_checker}')
         self.assertEqual(action.get('error_code_id'), '{follow_error}')

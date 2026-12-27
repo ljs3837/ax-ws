@@ -12,8 +12,11 @@ import hashlib
 import json
 
 DERIVE_RULE_VERSION = 'derive-v1'
+CORRIDOR_LINE_UP_SUFFIX = ':d3-line-up'
 CORRIDOR_APPROACH_SUFFIX = ':d3-approach'
 CORRIDOR_CROSSING_SUFFIX = ':d3-crossing'
+STATION_EXIT_SUFFIX = ':station-exit'
+STATION_ALIGN_SUFFIX = ':station-align'
 INTAKE_ACTION_GROUPS = (
     ('load_pick_and_stow', 'PICK_AND_STOW'),
     ('unload_place', 'UNLOAD_AND_PLACE'),

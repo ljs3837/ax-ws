@@ -434,8 +434,8 @@ class NavigationClient:
         goal.pose.pose.orientation.w = math.cos(request['yaw'] / 2)
         if request.get('precise_stop'):
             share = Path(get_package_share_directory('ax_navigation'))
-            tree = ('navigate_wait_destination.xml' if request['precise_stop'] == 'destination'
-                    else 'navigate_wait.xml')
+            tree = {'destination': 'navigate_wait_destination.xml',
+                    'segment': 'navigate_dock.xml', 'leave': 'navigate_leave.xml'}.get(request['precise_stop'], 'navigate_wait.xml')
             goal.behavior_tree = str(share / 'config' / tree)
         future = self.client.send_goal_async(goal,
             goal_uuid=UUID(uuid=list(bytes.fromhex(row['goal_uuid']))))

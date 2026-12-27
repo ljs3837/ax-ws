@@ -271,7 +271,9 @@ public:
   static BT::PortsList providedPorts()
   {
     return {BT::InputPort<Pose>("goal"), BT::OutputPort<Path>("map_path"),
-      BT::OutputPort<Path>("local_path"), BT::InputPort<bool>("verify", false, "Check arrival")};
+      BT::OutputPort<Path>("local_path"), BT::InputPort<bool>("verify", false, "Check arrival"),
+      BT::InputPort<bool>("toward_goal", false, "Aim at the goal instead of along the present heading"),
+      BT::InputPort<double>("max_distance", 1.0, "Longest accepted segment")};
   }
 
   BT::NodeStatus tick() override
@@ -287,7 +289,11 @@ public:
     const auto odom = robot + "/odom";
     const auto now = node->now();
     try {
-      const auto global = tf->lookupTransform("map", base, tf2::TimePointZero);
+      auto global = tf->lookupTransform("map", base, tf2::TimePointZero);
+      if (rclcpp::Time(global.header.stamp, now.get_clock_type()) > now) {
+        // Odometry can arrive before the /clock tick it belongs to. Use the pose at now.
+        global = tf->lookupTransform("map", base, tf2_ros::fromMsg(static_cast<builtin_interfaces::msg::Time>(now)));
+      }
       const auto local = tf->lookupTransform(odom, base, global.header.stamp);
       const double age = (now - rclcpp::Time(global.header.stamp)).seconds();
       const double dx = goal->pose.position.x - global.transform.translation.x;
@@ -296,22 +302,37 @@ public:
       const double distance = dx * std::cos(a) + dy * std::sin(a);
       const double lateral = dy * std::cos(a) - dx * std::sin(a);
       const double angle = std::remainder(yaw(goal->pose.orientation) - a, 2 * M_PI);
-      if (!(age >= 0 && age < .3 && std::abs(lateral) < .05 && std::abs(angle) < .05 &&
-          distance > -.05 && distance <= 1.0 && valid_orientation(local.transform.rotation)))
+      const bool toward_goal = getInput<bool>("toward_goal").value();
+      // A docking leg corrects the small residual of the alignment stop while it drives.
+      const double lateral_limit = toward_goal ? .08 : .05;
+      const double angle_limit = toward_goal ? .07 : .05;
+      if (!(age >= 0 && age < .3 && std::abs(lateral) < lateral_limit && std::abs(angle) < angle_limit &&
+          distance > -.05 && distance <= getInput<double>("max_distance").value() && valid_orientation(local.transform.rotation))) {
+        RCLCPP_WARN(node->get_logger(),
+          "Segment rejected: %.3f m ahead, %.3f m aside, %.3f rad, pose age %.3f s", distance, lateral, angle, age);
         return BT::NodeStatus::FAILURE;
+      }
       if (getInput<bool>("verify").value()) {
+        RCLCPP_INFO(node->get_logger(), "Segment end: %.3f m from the goal, %.3f rad", std::hypot(dx, dy), angle);
         return std::hypot(dx, dy) < .1 ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
       }
-      auto segment = [distance](const auto & start) {
+      const double turn = toward_goal && distance > .3 ? std::atan2(lateral, distance) : 0.;
+      const double length = toward_goal && distance > .3 ? std::hypot(lateral, distance) : distance;
+      auto segment = [length, turn](const auto & start) {
         Path path;
         path.header = start.header;
         Pose p;
         p.header = path.header;
+        const double heading = yaw(start.transform.rotation) + turn;
         p.pose.orientation = start.transform.rotation;
-        const double heading = yaw(p.pose.orientation);
-        const int count = std::max(1, static_cast<int>(std::ceil(distance / .01)));
+        if (turn != 0.) {
+          p.pose.orientation.x = p.pose.orientation.y = 0.;
+          p.pose.orientation.z = std::sin(heading / 2);
+          p.pose.orientation.w = std::cos(heading / 2);
+        }
+        const int count = std::max(1, static_cast<int>(std::ceil(length / .01)));
         for (int i = 0; i <= count; ++i) {
-          const double d = std::max(0., distance) * i / count;
+          const double d = std::max(0., length) * i / count;
           p.pose.position.x = start.transform.translation.x + d * std::cos(heading);
           p.pose.position.y = start.transform.translation.y + d * std::sin(heading);
           path.poses.push_back(p);

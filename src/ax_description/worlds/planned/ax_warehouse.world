@@ -909,12 +909,12 @@
       <!--같은 모델 안의 강체끼리 충돌을 계산할지 지정한다.-->
       <self_collide>false</self_collide>
     </model>
-    <!--destination_unload_zone: 도착 창고 하역 위치 표시 / 시각 표시만 있고 충돌 형상은 없음. 중심 XYZ=(9 0 0.001)m, 상자 형상 XYZ 크기=4 × 4 × 0.002m.-->
+    <!--destination_unload_zone: 도착 창고 하역 위치 표시 / 시각 표시만 있고 충돌 형상은 없음. 중심 XYZ=(9 -0.4 0.001)m, 상자 형상 XYZ 크기=4 × 5.8 × 0.002m.-->
     <model name="destination_unload_zone">
       <!--true=바닥·벽·선반처럼 움직이지 않음, false=중력과 충돌로 움직이는 상자.-->
       <static>true</static>
       <!--월드 기준 위치·회전: x y z roll pitch yaw. 앞 세 값은 m, 뒤 세 값은 rad.-->
-      <pose>9 0 0.001 0 0 0</pose>
+      <pose>9 -0.4 0.001 0 0 0</pose>
       <!--물체를 구성하는 하나의 강체. 아래에 충돌 형상·외형·질량을 정의한다.-->
       <link name="body">
         <!--화면과 카메라에 보이는 외형. 이 항목만으로 물리 충돌이 생기지는 않는다.-->
@@ -924,7 +924,7 @@
             <!--직육면체 형상. size에서 세 축의 길이를 지정한다.-->
             <box>
               <!--직육면체의 X길이 Y길이 Z높이(m). pose는 모서리가 아닌 중심 위치다.-->
-              <size>4 4 0.002</size>
+              <size>4 5.8 0.002</size>
             </box>
           </geometry>
           <!--물체 표시 색상과 조명 반응. 색상으로 크기 적합 샘플을 구분한다.-->

@@ -39,6 +39,7 @@ from arm_geometry import ARM_JOINTS, ArmGeometry
 from ax_fleet_manager import group_model as gm
 from ax_fleet_manager.task_store import TaskStore
 from ax_interfaces.action import ExecuteLocalTask, ManipulateObject
+from ax_interfaces.srv import RegisterTask
 from ax_interfaces.msg import ActuationState, GroupTaskList, LoadState, SafetyState, ToolHoldState
 from ax_safety.b4.b4_risk_node import minimum_sector
 from geometry_msgs.msg import TwistStamped
@@ -49,6 +50,7 @@ from nav_msgs.msg import Path as NavigationPath
 from sensor_msgs.msg import JointState, LaserScan
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
+from docked_handoff import BOX_CENTER_HEIGHT_M, SHELF_WIDTH_M, TRAVEL
 from check_tool_attach import BOX_BELOW_TCP_M, BOX_SIZE_M, spawn_box
 from check_k0_observations import compare, d1_expectations
 
@@ -56,14 +58,17 @@ from check_k0_observations import compare, d1_expectations
 STATE = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 WORLD_MAP_X = -T_WORLD_MAP[0]
 ROBOTS = ('robot_1', 'robot_2')
-TASK_TOPIC = '/ax/dev/team_transport/transport_tasks'
+TASK_TOPIC = '/ax/dev/team_sim/fleet_tasks'
 CARGO = 'team_transport_box'
 TRANSPORT_SHIFT = .90
 INITIAL = {'robot_1': (-20.1, -3.25, .39), 'robot_2': (-20.1, -2.08, .27)}
 PAIRS = (ROBOTS, ('robot_3', 'robot_4'))
 BOXES = (CARGO, CARGO + '_b')
 EXTRA_INITIAL = {'robot_3': (-15.8, -3.25, .39), 'robot_4': (-15.8, -2.08, .27)}
-TRAVEL = [.526120, .825143, -.101008, -.724135, 0.0]
+# Near the registered source stops: the first D2 leg is a real approach.
+WAREHOUSE_INITIAL = {'robot_1': (.77, -3.65, .39), 'robot_2': (-.5, -3.65, .27),
+                     'robot_3': (-3.15, -1.9, .39), 'robot_4': (-1.88, -1.9, .27)}
+WAREHOUSE_YAW = {'robot_1': math.pi / 2, 'robot_2': math.pi / 2, 'robot_3': -math.pi / 2, 'robot_4': -math.pi / 2}
 STAND = [2.961905, -.503652, .798682, -.295030, 0.0]
 
 
@@ -217,6 +222,260 @@ def prepare_inputs(output, first, second, deck_offset, source_targets, report, p
     return rest, paths, goals, cargo, fixture, placement
 
 
+def prepare_warehouse(output, report, *, pair_index=0):
+    """Use the registered stops and shelves; arm inputs are added only after each docking."""
+    robots, box = PAIRS[pair_index], BOXES[pair_index]
+    output.mkdir(exist_ok=True)
+    sample = json.loads((ROOT / 'src/ax_fleet_manager/config/dev_live.json').read_text(encoding='utf-8'))
+    root_id, task_id = 'exec-' + str(uuid4()), 'task-' + str(uuid4())
+    task = sample['tasks'][pair_index]
+    task.update(team_id=f'team_{125 + pair_index}', task_id=task_id, object_id=box, root_execution_id=root_id,
+                source_transfer_id='xfer-' + str(uuid4()), destination_transfer_id='xfer-' + str(uuid4()),
+                input_source_id='warehouse_fixture')
+    sample['tasks'] = [task]
+    sample['assignments'] = {task_id: dict(assignment_id='asg-' + str(uuid4()), assignment_generation=1,
+                                          manipulator_robot_id=robots[0], transporter_robot_id=robots[1])}
+    shelves = {}
+    top = BOX_CENTER_HEIGHT_M - BOX_SIZE_M / 2 - .002
+    for side in ('source', 'destination'):
+        name = task[side + '_location_id']
+        pose = sample['catalog']['locations'][name]['pose']
+        shelves[name] = [pose['x'] - WORLD_MAP_X, pose['y'], BOX_CENTER_HEIGHT_M]
+        spawn_box(f'shelf_{name}', [*shelves[name][:2], top / 2], [SHELF_WIDTH_M, SHELF_WIDTH_M, top], True)
+    spawn_box(box, shelves[task['source_location_id']], [BOX_SIZE_M] * 3, False, mass=.25)
+    bounds = {name: dict(location_revision=sample['catalog']['locations'][name]['location_revision'],
+                         bounds_xyz=[[value - margin, value + margin] for value, margin in
+                                     zip(center, (.07, .07, .035))]) for name, center in shelves.items()}
+    report.update(task_id=task_id, root_execution_id=root_id, shelves=shelves, object_id=box, robots=robots,
+                  c4_execution_ids=[gm.make_execution_id(root_id, step, operation, 0)
+                                    for step in ('load_pick_and_stow', 'unload_place')
+                                    for operation in ('PICK', 'PLACE')])
+    return (dump(output / 'arm-profile.json', {robots[0]: {'approved': True, 'names': ARM_JOINTS,
+                                                         'positions': TRAVEL, 'tolerance': .02}}),
+            dump(output / 'trajectories.json', {'approved': True, 'executions': {}}),
+            dump(output / 'a3-inputs.json', {}), dump(output / 'cargo.json', {box: [BOX_SIZE_M] * 3}),
+            dump(output / 'd2-fixture.json', sample),
+            dump(output / 'placement.json', dict(approved=True, world='ax_test', map_revision=3, locations=bounds)))
+
+
+def prepare_intake(output, box_count, pair_count):
+    """Start with an empty queue: tasks come only from the Gazebo receipt and from D2 registration."""
+    sample = json.loads((ROOT / 'src/ax_fleet_manager/config/dev_live.json').read_text(encoding='utf-8'))
+    locations = sample['catalog']['locations']
+    rules = {'station_src': 'station_dst', 'station_src_b': 'station_dst_b'}
+    sources = list(rules)[:box_count]
+    for name in sources:
+        locations[name]['purpose'] = 'RECEIPT'
+        locations[name]['location_revision'] += 1
+    sample.update(tasks=[], assignments={}, fixture_id='gazebo_receipt_empty_start')
+    shelves = {}
+    top = BOX_CENTER_HEIGHT_M - BOX_SIZE_M / 2 - .002
+    for name in [*sources, *(rules[name] for name in sources)]:
+        pose = locations[name]['pose']
+        shelves[name] = [pose['x'] - WORLD_MAP_X, pose['y'], BOX_CENTER_HEIGHT_M]
+        spawn_box(f'shelf_{name}', [*shelves[name][:2], top / 2], [SHELF_WIDTH_M, SHELF_WIDTH_M, top], True)
+    boxes = BOXES[:box_count]
+    for box, name in zip(boxes, sources):
+        spawn_box(box, shelves[name], [BOX_SIZE_M] * 3, False, mass=.25)
+    bounds = {name: dict(location_revision=locations[name]['location_revision'],
+                         bounds_xyz=[[value - margin, value + margin] for value, margin in
+                                     zip(center, (.07, .07, .035))]) for name, center in shelves.items()}
+    zones = {name: [[center[0] + WORLD_MAP_X - .25, center[0] + WORLD_MAP_X + .25],
+                    [center[1] - .25, center[1] + .25], [center[2] - .12, center[2] + .12]]
+             for name, center in shelves.items() if name in sources}
+    receipt = output / 'receipt.yaml'
+    receipt.write_text(yaml.safe_dump(dict(simulation_only=True, world='ax_test', map_revision=3, zones=zones, objects={
+        box: dict(entity=box, object_class='box_small', size_xyz_m=[BOX_SIZE_M] * 3) for box in boxes})),
+        encoding='utf-8')
+    intake = dump(output / 'intake.json', dict(catalog=sample['catalog'], receipt=dict(
+        receipt_zones=sources, destination_rules={name: rules[name] for name in sources},
+        min_identity_confidence=.8, max_observation_age_s=2., team_id='team_125', allow_ground_truth=True)))
+    arms = {arm: {'approved': True, 'names': ARM_JOINTS, 'positions': TRAVEL, 'tolerance': .02}
+            for arm, _ in PAIRS[:pair_count]}
+    files = (dump(output / 'arm-profile.json', arms), dump(output / 'trajectories.json', {'approved': True, 'executions': {}}),
+             dump(output / 'a3-inputs.json', {}), dump(output / 'cargo.json', {box: [BOX_SIZE_M] * 3 for box in boxes}),
+             dump(output / 'd2-fixture.json', sample),
+             dump(output / 'placement.json', dict(approved=True, world='ax_test', map_revision=3, locations=bounds)))
+    return files, dict(intake=intake, receipt=receipt, shelves=shelves,
+                       assignments=dump(output / 'assignments.json', {}))
+
+
+def start_agents(output, robots, store, process, model, runtime):
+    """Run the real E1 with a loopback model and the authenticated D4 that judges its plans."""
+    from ax_fleet_manager.dev_fixtures import standard_plan_dicts
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    process('model', str(runtime / 'llama-server'), '-m', str(model), '--host', '127.0.0.1', '--port', str(port),
+            '-c', '512', '-t', '2', '--parallel', '1', '--no-webui')
+    agent = '/ax/dev/team_sim/agent'
+
+    def start(label, package, executable, enclave, parameters, *remaps):
+        file = dump(output / f'{label}.json', {'/**': {'ros__parameters': {'use_sim_time': True, 'team_id': 'team_125',
+                                                                           'enable_development_assisted': True,
+                                                                           **parameters}}})
+        process(label, 'env', f'ROS_SECURITY_ENCLAVE_OVERRIDE={enclave}', 'ros2', 'run', package, executable,
+                '--ros-args', '--enclave', enclave, '--params-file', str(file), *remaps)
+
+    start('d4_agent', 'ax_d4', 'd4_team_advisory', '/ax/team_sim/d4', dict(
+        robot_ids=list(robots), tasks_topic=TASK_TOPIC, agent_mode='assisted',
+        database=str(output / 'advisory.sqlite'), d3_store=str(output / 'd3.sqlite'), d2_store=str(store)))
+    start('e1', 'ax_e1', 'central_planner', '/ax/team_sim/central', dict(
+        registered_transfer_steps_json=json.dumps(standard_plan_dicts()), topics_profile='development',
+        d4_source_id='d4_team_advisory', model_id=model.name, inference_timeout_s=2.0,
+        inference_argv_json=json.dumps([sys.executable, str(ROOT / 'src/ax_e1/local_transfer_order.py'),
+                                        '--port', str(port)])),
+        *(value for suffix in ('snapshot', 'receive_state', 'decision', 'agent_central/plan',
+                               'agent_central/reasoning_state')
+          for value in ('-r', f'/ax/fleet/agent/{suffix}:={agent}/{suffix}')))
+
+
+class IntakeDesk:
+    """Offer each task that D2 queued itself to a free robot pair, and register the return trips."""
+
+    def __init__(self, node, files, pairs, trials, return_trip, agent_order=False):
+        # With an agent, no pair is offered until D2 has recorded an order that D4 approved.
+        self.waiting_order, self.order = agent_order, None
+        self.files, self.pairs, self.trials, self.return_trip = files, pairs, trials, return_trip
+        self.client = node.create_client(RegisterTask, '/ax/dev/d2/tasks/register')
+        self.known, self.carried_by, self.requests = {}, {}, {}
+
+    def update(self, db, poses):
+        states = [json.loads(row[0]) for row in db.execute('SELECT state_json FROM tasks ORDER BY rowid')]
+        active = {task['spec']['task_id'] for task in states if task['task_state'] < gm.TASK_COMPLETED}
+        if self.waiting_order:
+            followers = {task['spec']['task_id']: task['start_after_tasks'] for task in states
+                         if task.get('start_after_tasks')}
+            if not followers:
+                return
+            self.waiting_order, self.order = False, dict(
+                registered=[task['spec']['task_id'] for task in states], start_after=followers)
+        finished = {task['spec']['task_id'] for task in states if task['task_state'] == gm.TASK_COMPLETED}
+        records = json.loads(self.files['assignments'].read_text(encoding='utf-8'))
+        for state in states:
+            if not set(state.get('start_after_tasks') or ()) <= finished:
+                continue
+            spec = state['spec']
+            task_id, box = spec['task_id'], spec['object_id']
+            if task_id in self.known:
+                continue
+            busy = {self.known[other]['robots'] for other in active if other in self.known}
+            pair = self.carried_by.get(box) or next((pair for pair in self.pairs if pair not in busy), None)
+            if pair is None or pair in busy or box not in poses:
+                continue
+            self.carried_by[box] = pair
+            trial = dict(task_id=task_id, object_id=box, robots=pair, shelves=self.files['shelves'], task_progress=[],
+                         root_execution_id=spec['root_execution_id'], input_source_id=spec['input_source_id'],
+                         object_initial_world=poses[box][0].tolist(),
+                         c4_execution_ids=[gm.make_execution_id(spec['root_execution_id'], step, operation, 0)
+                                           for step in ('load_pick_and_stow', 'unload_place')
+                                           for operation in ('PICK', 'PLACE')])
+            self.known[task_id] = trial
+            self.trials.append(trial)
+            records[task_id] = dict({key: spec[key] for key in ('root_execution_id', 'task_revision', 'map_revision',
+                                                                'object_id')},
+                                    manipulator_robot_id=pair[0], transporter_robot_id=pair[1])
+            os.replace(dump(self.files['assignments'].with_suffix('.tmp'), records), self.files['assignments'])
+
+    def completed(self, trial, state):
+        spec, box = state['spec'], trial['object_id']
+        if not self.return_trip or not spec['input_source_id'].startswith('d2_receipt:') or box in self.requests:
+            return
+        self.requests[box] = self.client.call_async(RegisterTask.Request(
+            request_id='return-' + str(uuid4()), object_id=box, source_location_id=spec['destination_location_id'],
+            destination_location_id=spec['source_location_id']))
+
+    def registrations_accepted(self):
+        for box, request in self.requests.items():
+            if request.done() and not request.result().accepted:
+                raise RuntimeError(f'D2 rejected the return of {box}: {request.result().reason_code}')
+        return all(request.done() for request in self.requests.values())
+
+
+class DockedPlanner:
+    """Plan each arm step from the poses at which D2 has locked the two stopped robots."""
+
+    def __init__(self, output, paths, goals, poses, lookup, clock):
+        self.output, self.paths, self.goals = output, paths, goals
+        self.poses, self.lookup, self.clock = poses, lookup, clock
+        self.running, self.done = {}, set()
+
+    def update(self, state, trial):
+        for step, shelf in (('load_pick_and_stow', 'source'), ('unload_place', 'destination')):
+            key = state['spec']['root_execution_id'], step
+            if key in self.done:
+                continue
+            if key in self.running:
+                self._collect(key, trial)
+            elif (state['task_state'] == gm.TASK_RUNNING and state['transfer_state'] == gm.TRANSFER_LOCKED
+                    and state['steps'][step]['status'] == 'PENDING'
+                    and state['transfer_id'] == state['spec'][shelf + '_transfer_id']):
+                self._start(key, state, trial, trial['shelves'][state['spec'][shelf + '_location_id']])
+
+    def _start(self, key, state, trial, shelf):
+        root_id, step = key
+        arm, carrier = trial['robots']
+
+        def values(position, rotation):
+            return dict(position=np.asarray(position, float).tolist(), orientation=rotation.as_quat().tolist())
+
+        def anchor(robot, **extra):
+            item = self.lookup('map', robot + '/base_link')
+            p, q = item.translation, item.rotation
+            return dict(frame_id='map', position=[p.x, p.y, p.z], orientation=[q.x, q.y, q.z, q.w], **extra)
+
+        cargo = self.lookup(carrier + '/base_link', carrier + '/cargo_link').translation
+        stamp = self.clock().to_msg()
+        request = dict(step=step, base=values(*self.poses[arm]), peer=values(*self.poses[carrier]),
+                       cargo_offset=[cargo.x, cargo.y, cargo.z], box_size=BOX_SIZE_M,
+                       box_below_tcp=BOX_BELOW_TCP_M, shelf_box_center=shelf,
+                       box=self.poses[trial['object_id']][0].tolist(), object_id=trial['object_id'],
+                       executions={operation: gm.make_execution_id(root_id, step, operation, 0)
+                                   for operation in ('PICK', 'PLACE')},
+                       world_to_map=[WORLD_MAP_X, 0., 0.], stamp=dict(sec=stamp.sec, nanosec=stamp.nanosec),
+                       base_anchor=anchor(arm), peer_anchor=anchor(carrier, robot_id=carrier))
+        name = f'plan-{step}-{root_id[-8:]}'
+        source, result = self.output / f'{name}-request.json', self.output / f'{name}.json'
+        dump(source, request)
+        with (self.output / f'{name}.log').open('w') as log:
+            runner = subprocess.Popen([sys.executable, str(ROOT / 'tools/docked_handoff.py'), str(source),
+                                       str(result)], stdout=log, stderr=log,
+                                      env={**os.environ, 'OPENBLAS_NUM_THREADS': '1'})
+        self.running[key] = runner, result, time.monotonic(), request
+
+    def _collect(self, key, trial):
+        runner, result, started, request = self.running[key]
+        if runner.poll() is None:
+            return
+        if runner.returncode:
+            raise RuntimeError(f'No arm path after docking for {key[1]}: see {result.with_suffix(".log")}')
+        plan = json.loads(result.read_text(encoding='utf-8'))
+        root_id, step = key
+        parent = gm.make_execution_id(root_id, step,
+                                      'PICK_AND_STOW' if step == 'load_pick_and_stow' else 'UNLOAD_AND_PLACE', 0)
+        # C4 reads the trajectory first; D2 sends the goal only when both files agree.
+        self._merge(self.paths, 'executions', plan['executions'])
+        self._merge(self.goals, None, {parent: dict(plan['a3_input'], budgets=[
+            dict(budget_grant_id='budget-' + str(uuid4()), kind='GRASP_ATTEMPT', granted_attempts=1,
+                 time_budget_s=90.0, allowed_execution_ids=[child]) for child in request['executions'].values()])})
+        del self.running[key]
+        self.done.add(key)
+        trial.setdefault('docked_plans', []).append(dict(
+            step=step, planning_s=round(time.monotonic() - started, 1), base=request['base'], peer=request['peer'],
+            screened_segments=plan['screened_segments']))
+
+    @staticmethod
+    def _merge(path, key, extra):
+        value = json.loads(path.read_text(encoding='utf-8'))
+        (value[key] if key else value).update(extra)
+        os.replace(dump(path.with_suffix('.tmp'), value), path)
+
+    def close(self):
+        for runner, *_ in self.running.values():
+            runner.kill()
+            runner.wait()
+
+
 def merge_inputs(output, batches):
     # All participants use one ledger, one catalog and one set of unique execution IDs.
     if len(batches) == 1:
@@ -241,12 +500,17 @@ def merge_inputs(output, batches):
     return tuple(result)
 
 
-def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
+def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse=False,
+        intake=False, return_trip=False, agent=None):
     pairs = PAIRS[:pair_count]
     robots = tuple(robot for pair in pairs for robot in pair)
-    boxes = BOXES[:pair_count]
+    # An order needs two boxes, also when only one robot pair carries them.
+    boxes = BOXES if agent else BOXES[:pair_count]
     initial_positions = INITIAL if pair_count == 1 else {**INITIAL, **EXTRA_INITIAL}
-    report.update(pair_count=pair_count, distance_m=distance)
+    if warehouse:
+        initial_positions = {robot: (x - WORLD_MAP_X, y, z)
+                             for robot, (x, y, z) in WAREHOUSE_INITIAL.items() if robot in robots}
+    report.update(pair_count=pair_count, **({'warehouse': True} if warehouse else {'distance_m': distance}))
     trials = [report] if pair_count == 1 else [{}, {}]
     if pair_count == 2:
         report['pairs'] = trials
@@ -279,11 +543,19 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as address:
         address.bind(('127.0.0.1', 0))
         port = address.getsockname()[1]
-    discovery = process('discovery', 'fast-discovery-server', '-i', '0', '-l', '127.0.0.1', '-p', str(port))
-    time.sleep(.7)
-    if discovery.poll() is not None:
-        raise RuntimeError('DDS start failed')
-    os.environ['ROS_DISCOVERY_SERVER'] = f'127.0.0.1:{port}'
+    if agent:
+        # Signed participants use direct loopback discovery, as in the team session.
+        subprocess.run([sys.executable, str(ROOT / 'tools/provision_team_agent_security.py'), str(output / 'security'),
+                        '--robots', *robots, '--gazebo-plant', '--sign'], check=True, stdout=subprocess.DEVNULL)
+        os.environ.pop('ROS_DISCOVERY_SERVER', None)
+        os.environ.update(ROS_SECURITY_KEYSTORE=str(output / 'security/keystore'), ROS_SECURITY_ENABLE='true',
+                          ROS_SECURITY_STRATEGY='Enforce', ROS_SECURITY_ENCLAVE_OVERRIDE='/ax/gazebo_plant')
+    else:
+        discovery = process('discovery', 'fast-discovery-server', '-i', '0', '-l', '127.0.0.1', '-p', str(port))
+        time.sleep(.7)
+        if discovery.poll() is not None:
+            raise RuntimeError('DDS start failed')
+        os.environ['ROS_DISCOVERY_SERVER'] = f'127.0.0.1:{port}'
 
     rclpy.init(args=['--ros-args', '-p', 'use_sim_time:=true'])
     stack.callback(rclpy.try_shutdown)
@@ -423,7 +695,9 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
         if arm_result.result().status != 4:
             raise RuntimeError('Travel pose fixture did not complete')
     for robot, (x, y, z) in initial_positions.items():
-        command = f'name: "{robot}" position {{x:{x} y:{y} z:{z}}} orientation {{w:1}}'
+        yaw = WAREHOUSE_YAW[robot] if warehouse else 0.
+        command = (f'name: "{robot}" position {{x:{x} y:{y} z:{z}}} '
+                   f'orientation {{z:{math.sin(yaw / 2)} w:{math.cos(yaw / 2)}}}')
         reply = subprocess.run(['gz', 'service', '-s', '/world/ax_test/set_pose', '--reqtype', 'gz.msgs.Pose',
                                 '--reptype', 'gz.msgs.Boolean', '--timeout', '4000', '--req', command],
                                check=True, capture_output=True, text=True, timeout=8)
@@ -440,7 +714,7 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
            f'map:={map_yaml}', f'startup_report:={b2_ready}', 'startup_timeout:=100.0', 'scan:=auto')
     wait('Both B2 localization nodes active', lambda: b2_ready.is_file() and
          json.loads(b2_ready.read_text(encoding='utf-8'))['status'] == 'active', 110)
-    launch('nav2', 'ax_navigation', 'navigation.launch.py', ids, 'handoff_segment:=true')
+    launch('nav2', 'ax_navigation', 'navigation.launch.py', ids, 'handoff_segment:=' + ('false' if warehouse else 'true'))
     for robot in robots:
         base = f'/ax/{robot}/lifecycle_manager_navigation'
         life = node.create_client(ManageLifecycleNodes, base + '/manage_nodes')
@@ -473,8 +747,16 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
     wait('Live map poses and cargo transforms available',
          lambda: all(lookup('map', r + '/base_link') for r in robots)
          and all(lookup(r + '/base_link', r + '/cargo_link') for _, r in pairs))
-    batches = []
-    for i, (manipulator, carrier) in enumerate(pairs):
+    batches, desk_files = [], None
+    if intake:
+        files, desk_files = prepare_intake(output, len(boxes), pair_count)
+        batches.append(files)
+        trials = report['tasks'] = []
+    for i, (manipulator, carrier) in enumerate(() if intake else pairs):
+        if warehouse:
+            batches.append(prepare_warehouse(output if pair_count == 1 else output / f'pair_{i+1}',
+                                             trials[i], pair_index=i))
+            continue
         cargo_tf = lookup(carrier + '/base_link', carrier + '/cargo_link').translation
         first_targets = []
         for r in (manipulator, carrier):
@@ -487,11 +769,24 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
             node.get_clock().now().to_msg(), pair_index=i, distance=distance))
     rest, paths, goals, cargo, fixture, placement = merge_inputs(output, batches)
     wait('Pick objects visible in Gazebo', lambda: all(box in poses for box in boxes))
-    for trial, box in zip(trials, boxes):
-        trial['object_initial_world'] = poses[box][0].tolist()
+    for trial, pair, box in zip(trials, pairs, boxes):
+        trial.update(object_initial_world=poses[box][0].tolist(), robots=pair, object_id=box)
     store = output / 'd2.sqlite'
     TaskStore(store).close()
-    manipulation_timeout = 95.0
+    # Docked paths take about 65 s of simulated time per step; A3 accepts at most 120 s of wall time.
+    manipulation_timeout = 115.0 if warehouse else 95.0
+    planner = DockedPlanner(output, paths, goals, poses, lookup, node.get_clock().now) if warehouse else None
+    if planner is not None:
+        stack.callback(planner.close)
+    docked_team = ('reload_verified_trajectories:=true', 'execute_post_contact:=true') if warehouse else ()
+    docked_d2 = ('docked_manipulation_inputs:=true', f'intake_trajectories_file:={paths}',
+                 'transporter_first_at_destination:=true', 'station_docking:=true', 'navigation_result_timeout_s:=600.0') if warehouse else ()
+    task_seconds = (1500 if warehouse else 550) * (2 if return_trip else 1) * (2 if agent else 1)
+    if intake:
+        docked_d2 += (f'intake_file:={desk_files["intake"]}', f'intake_assignments_file:={desk_files["assignments"]}')
+    if agent:
+        docked_d2 += ('assisted_agent_root:=/ax/dev/team_sim/agent', 'assisted_d4_source:=d4_team_advisory')
+    desk = IntakeDesk(node, desk_files, pairs, trials, return_trip, bool(agent)) if intake else None
     launch('team', 'ax_task_executor', 'team_handoff.launch.py', ids,
            'robot_models:=' + ','.join(['AX_1', 'AX_2'] * pair_count),
            'retraction_duration_s:=14.0', 'retraction_timeout_s:=25.0',
@@ -501,7 +796,7 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
            f'corridor_database:={output / "d3.sqlite"}', f'fleet_tasks_topic:={TASK_TOPIC}',
            f'c4_verified_trajectories_file:={paths}', f'arm_retraction_profiles_file:={rest}',
            f'sim_cargo_geometry_file:={cargo}', 'sim_complete_cargo_geometry:=true',
-           f'assignment_d2_store_path:={store}', 'assignment_fleet_source:=d2_dev_mixed:store')
+           f'assignment_d2_store_path:={store}', 'assignment_fleet_source:=d2_dev_mixed:store', *docked_team)
     peers = [ActionClient(node, ExecuteLocalTask, f'/ax/{r}/executor/execute_local_task') for r in robots]
     peers.extend(ActionClient(node, ManipulateObject, f'/ax/{r}/manipulation/execute') for r, _ in pairs)
     for peer in peers:
@@ -510,7 +805,7 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
          lambda: all(peer.server_is_ready() for peer in peers), 50)
     observations = output / 'k0.jsonl'
     observer = process('k0', sys.executable, str(ROOT / 'tools/check_k0_observations.py'),
-                       'capture', str(observations), '--robots', *robots, '--seconds', '680')
+                       'capture', str(observations), '--robots', *robots, '--seconds', str(task_seconds + 130))
     wait('Independent K0 stream ready', lambda: observations.is_file(), 10)
     d1_dir = output / 'd1'
     launch('d2', 'ax_fleet_manager', 'd2_live_dev.launch.py', ids, f'store_path:={store}',
@@ -518,7 +813,7 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
            f'd1_store_dir:={d1_dir}', f'live_file:={fixture}', f'output_topic:={TASK_TOPIC}',
            f'a3_goal_inputs_file:={goals}', f'corridor_regions_file:={regions}',
            f'corridor_policy_file:={policy}', f'arm_retraction_profiles_file:={rest}',
-           f'sim_placement_file:={placement}')
+           f'sim_placement_file:={placement}', *docked_d2)
 
     def d2_admitted():
         with sqlite3.connect(store.as_uri() + '?mode=ro', uri=True) as db:
@@ -528,7 +823,34 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
             raise RuntimeError('D2 failed during startup. See d2.log.')
         return bool(exists)
 
-    wait('D2 admitted the physical transport fixture', d2_admitted, 45)
+    if intake:
+        map_info = ROOT / 'src/ax_localization/maps/ax_warehouse/map_info.yaml'
+        receipt = process('receipt', 'ros2', 'run', 'ax_fleet_manager', 'd2_gazebo_receipt', '--ros-args',
+                          '-p', 'use_sim_time:=true', '-p', f'profile:={desk_files["receipt"]}',
+                          '-p', f'intake_file:={desk_files["intake"]}', '-p', f'map_info:={map_info}')
+
+        def received():
+            with sqlite3.connect(store.as_uri() + '?mode=ro', uri=True) as db:
+                desk.update(db, poses)
+                count, = db.execute('SELECT COUNT(*) FROM tasks').fetchone()
+            return count == len(boxes)
+
+        wait('D2 queued one task for each box seen on an intake shelf', received, 60)
+        # A returned box must not start the same outbound task again.
+        del processes['receipt']
+        stop_group(receipt)
+        if agent:
+            start_agents(output, robots, store, process, *agent)
+
+            def ordered():
+                with sqlite3.connect(store.as_uri() + '?mode=ro', uri=True) as db:
+                    desk.update(db, poses)
+                return desk.order is not None
+
+            wait('D2 recorded the order chosen by E1 and approved by D4', ordered, 90)
+            report['agent_order'] = desk.order
+    else:
+        wait('D2 admitted the physical transport fixture', d2_admitted, 45)
     last_message = {}
     last_read = 0.
     drive_trace = []
@@ -542,8 +864,12 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
             return False
         last_read = wall
         with sqlite3.connect(store.as_uri()+'?mode=ro', uri=True, timeout=.1) as db:
+            if desk is not None:
+                desk.update(db, poses)
             completed = [observe_one(db, trial, wall) for trial in trials]
-            return all(completed)
+            if desk is not None and not desk.registrations_accepted():
+                return False
+            return all(completed) and len(trials) >= len(boxes) * (2 if return_trip else 1)
 
     def observe_one(db, trial, wall):
         progress = trial['task_progress']
@@ -553,6 +879,8 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
             return False
         state = json.loads(row[0])
         phase = state['task_state']
+        if planner is not None:
+            planner.update(state, trial)
         steps = {key: (value['status'], value.get('goal_uuid'), value.get('error_code'))
                  for key, value in state['steps'].items()}
         current = (phase, state.get('transfer_state'), state.get('inhibit'), steps)
@@ -583,10 +911,14 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
             drive_trace.append(trace)
         if phase in (gm.TASK_FAILED, gm.TASK_CANCELED) or state.get('inhibit'):
             raise RuntimeError(f'D2 route fault: {phase}, {state.get("inhibit")}, {steps}')
+        if phase == gm.TASK_COMPLETED and 'object_final_world' not in trial:
+            trial['object_final_world'] = poses[trial['object_id']][0].tolist()
+            if desk is not None:
+                desk.completed(trial, state)
         return phase == gm.TASK_COMPLETED
 
     try:
-        wait('D2 completed one end-to-end Gazebo transport', observe_task, 550)
+        wait('D2 completed one end-to-end Gazebo transport', observe_task, task_seconds)
         wait('Final observations delivered', lambda: time.monotonic() - last_read >= .5, 2)
     finally:
         report['last_inputs'] = {r: dict(
@@ -617,14 +949,16 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT):
             expected = d1_expectations(journals)
             report['k0_nav2'] = compare(actual, expected) if expected else {'verdict': 'INCONCLUSIVE'}
     expected = d1_expectations([p for p in d1_dir.iterdir() if p.suffix in ('.sqlite', '.sqlite3')])
-    for trial, (manipulator, carrier), box in zip(trials, pairs, boxes):
-        moved = float(np.linalg.norm(poses[box][0] - trial['object_initial_world']))
+    for trial in trials:
+        (manipulator, carrier), box = trial['robots'], trial['object_id']
+        final = trial['object_final_world']
+        moved = float(np.linalg.norm(np.array(final) - trial['object_initial_world']))
         trial['object_moved_m'] = moved
         state = trial['last_task']
         dest = state['spec']['destination_location_id']
         bounds = json.loads(placement.read_text())['locations'][dest]['bounds_xyz']
         if (moved < .50 or state['object_location_id'] != dest
-                or not all(lo <= v <= hi for v, (lo, hi) in zip(poses[box][0], bounds, strict=True))
+                or not all(lo <= v <= hi for v, (lo, hi) in zip(final, bounds, strict=True))
                 or any(step['status'] != 'SUCCEEDED' for step in state['steps'].values())):
             raise RuntimeError(f'Physical delivery not confirmed for {box}')
         with sqlite3.connect(store.as_uri() + '?mode=ro', uri=True) as db:
@@ -654,7 +988,19 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--pairs', type=int, choices=(1, 2), default=1)
     parser.add_argument('--distance', type=float, default=TRANSPORT_SHIFT)
+    parser.add_argument('--warehouse', action='store_true',
+                        help='Drive between the registered warehouse stations and plan the arm after docking')
+    parser.add_argument('--intake', action='store_true',
+                        help='Warehouse mode where the tasks come from the Gazebo receipt instead of a fixture')
+    parser.add_argument('--return-trip', action='store_true', help='Bring every box back after its delivery')
+    parser.add_argument('--agent-order', nargs=2, type=Path, metavar=('MODEL', 'RUNTIME'),
+                        help='Let the real E1 with this local model order two boxes (signed session, needs --intake)')
     options = parser.parse_args()
+    if options.agent_order and not options.intake:
+        parser.error('The agent orders tasks from the receipt queue and needs --intake')
+    if options.return_trip and not options.intake:
+        parser.error('The return trip is registered with D2 and needs --intake')
+    options.warehouse |= options.intake
     if not .65 <= options.distance <= .95:
         parser.error('Distance must be between 0.65 and 0.95 m for this fixture')
     folder = options.output
@@ -662,7 +1008,8 @@ if __name__ == '__main__':
     result = {'passed': False}
     try:
         with ExitStack() as scope:
-            run(folder, result, scope, options.pairs, options.distance)
+            run(folder, result, scope, options.pairs, options.distance, options.warehouse,
+                options.intake, options.return_trip, options.agent_order)
     except BaseException as error:
         result['error'] = str(error)
         raise

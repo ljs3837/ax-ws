@@ -173,7 +173,7 @@ class ExecutionLedger:
                 raise ValueError('Corridor handoff requires a staged approach and a checked grant')
             fields.update(staging_execution_id=previous_id, corridor_grant_id=grant_id)
         legacy_request = json.dumps(fields, sort_keys=True, allow_nan=False)
-        if type(precise_stop) is not bool and precise_stop != 'destination':
+        if type(precise_stop) is not bool and precise_stop not in ('destination', 'segment', 'leave'):
             raise ValueError('Unknown waiting stop profile')
         request = (json.dumps({**fields, 'precise_stop': precise_stop}, sort_keys=True, allow_nan=False)
                    if precise_stop else legacy_request)

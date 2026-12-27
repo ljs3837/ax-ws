@@ -90,7 +90,8 @@ def make_policy(robots, include_plant=False):
         startup_nodes = ('ax_localization_preflight', 'ax_localization_merge_preflight',
                          'ax_operations_console', 'ax_team_nav2_startup', 'ros_gz_bridge', 'ros_gz_sim',
                          'd2_dev_live', 'd2_group_dev_publisher', 'd2_gazebo_receipt', 'd2_dev_intake',
-                         'd2_c2_receipt', 'd4_a3_status_input', 'launch_ros_*')
+                         'd2_c2_receipt', 'd4_a3_status_input', 'launch_ros_*',
+                         'issue125_transport_coordinator', 'k0_independent_observer')
         startup_parameters = [f'/{node}/{service}' for node in startup_nodes for service in PARAMETER_SERVICES]
         _permissions(profile, 'services', 'request', 'service', services + ['/ax/fleet/safe_stop/request'])
         _permissions(profile, 'services', 'reply', 'service', services + startup_parameters)

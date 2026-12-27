@@ -249,6 +249,11 @@ class LiveDevNode(Node):
                 not self.intake_surface_robots or not self.intake_surface_robots <= eligible):
             raise ConfigError('Intake surface evidence requires active manipulator cameras')
         self.require_intake_post_contact = declare('require_intake_post_contact', False).value
+        # 정차 후 계산: 로봇이 멈춘 실제 위치로 만든 A3·C4 입력이 파일에 등록될 때까지 집기·놓기를 보류한다
+        self.docked_inputs = declare('docked_manipulation_inputs', False).value
+        if self.docked_inputs and not (self.get_parameter('use_sim_time').value and a3_goal_inputs_file
+                                       and self.intake_trajectories_file):
+            raise ConfigError('Docked manipulation inputs require simulated time, A3 inputs and C4 trajectories')
         hold_topic = declare('d4_hold_topic', '').value
         hold_source = declare('d4_hold_source', '').value
         if bool(hold_topic) != bool(hold_source):
@@ -285,6 +290,7 @@ class LiveDevNode(Node):
         if self.intake_drafts_dir is not None and not self.require_intake_surface:
             raise ConfigError('Intake candidate drafts require the live source surface gate')
         self.intake_waiting = {}
+        self.docked_waiting = {}
         self.intake_file_versions = {}
         if self.require_intake_surface and not self.intake_assignments_file:
             raise ConfigError('C3 evidence requires prepared intake assignment')
@@ -305,6 +311,8 @@ class LiveDevNode(Node):
         nav_timeout = declare('navigation_result_timeout_s',
                               EngineLimits().navigation_result_timeout_s).value
         transporter_first = declare('transporter_first_at_destination', False).value
+        # 받침대와 짝 로봇 사이는 회전할 수 없어, 정렬 뒤 직선으로만 드나든다
+        station_docking = declare('station_docking', False).value
         manipulation_timeout = declare('manipulation_result_timeout_s', EngineLimits().result_timeout_s).value
         if transporter_first and not (self.get_parameter('use_sim_time').value and a3_goal_inputs_file):
             raise ConfigError('Sequential approach requires simulated time and live load evidence')
@@ -349,6 +357,8 @@ class LiveDevNode(Node):
         self.a3_inputs_file = Path(a3_goal_inputs_file) if a3_goal_inputs_file else None
         if a3_goal_inputs_file:
             a3_inputs = self._read_intake_object(self.a3_inputs_file)
+            if self.docked_inputs:
+                a3_inputs = {}
 
         waiting_input = None
         waiting_regions_file = waiting_regions_file or corridor_regions_file
@@ -389,13 +399,15 @@ class LiveDevNode(Node):
         self.local = self.a3 if self.a3 is not None else MockLocalTaskPort('live')
         ports = {'NAVIGATION': D1NavigationPort(self.d1_clients, catalog, enabled=True,
                                                waiting_input=waiting_input,
-                                               corridor_router=self.corridor_router),
+                                               corridor_router=self.corridor_router,
+                                               station_docking=station_docking),
                  'LOCAL_TASK': self.local}
         self.runtime = GroupRuntime(self.store, ports, self._engine_clock,
                                     map_revision=catalog.map_revision,
                                     locations=catalog.revisions(), mode=mode,
                                     live_kinds=live_kinds,
-                                    source_pick_ready=self._intake_pick_ready if self.require_intake_surface else None,
+                                    source_pick_ready=self._pick_ready if self.require_intake_surface or self.docked_inputs else None,
+                                    unload_place_ready=self._unload_ready if self.docked_inputs else None,
                                     resume_queued_intake=bool(self.intake_assignments_file),
                                     dispatch_blocker=self._d4_hold_reason if self.hold_input is not None else None,
                                     limits=EngineLimits(
@@ -791,11 +803,12 @@ class LiveDevNode(Node):
                 and min(math.dist(orientation, expected_q),
                         math.dist(orientation, tuple(-value for value in expected_q))) <= 1e-6)
 
-    def _ready_manipulation_inputs(self, spec, assignment, inputs, trajectories):
+    def _ready_manipulation_inputs(self, spec, assignment, inputs, trajectories, step_keys=None):
         selected = {}
         budget_bindings = []
         for step in spec.steps:
-            if step.operation not in ('PICK_AND_STOW', 'UNLOAD_AND_PLACE'):
+            if (step.operation not in ('PICK_AND_STOW', 'UNLOAD_AND_PLACE')
+                    or step_keys is not None and step.step_key not in step_keys):
                 continue
             source = step.operation == 'PICK_AND_STOW'
             identifier = gm.build_execution(spec, assignment, step)[0]['execution_id']
@@ -849,6 +862,39 @@ class LiveDevNode(Node):
             else:
                 retired.add(prior.meta.source_session_id)
         self.intake_candidates[robot] = (message, time.monotonic(), stamp)
+
+    def _docked_inputs_ready(self, state, step_key):
+        """Bind inputs planned after docking; they must agree with the C4 trajectory entries."""
+        spec, assignment, run = state.spec, state.assignment, state.steps.get(step_key)
+        if (state.task_state != gm.TASK_RUNNING or assignment is None or run is None or run.status != 'PENDING'
+                or state.transfer_state != gm.TRANSFER_LOCKED):
+            return False
+        execution = gm.build_execution(spec, assignment, gm.step_by_key(spec, step_key), run.attempt_index)[0]
+        if execution['execution_id'] in self.a3.inputs:
+            return True
+        try:
+            inputs = self._current_intake_object(self.a3_inputs_file)
+            catalog = self._current_intake_object(self.intake_trajectories_file, max_bytes=512 * 1024)
+        except (OSError, ValueError, ConfigError):
+            return False
+        trajectories = catalog.get('executions')
+        if catalog.get('approved') is not True or not isinstance(trajectories, dict):
+            return False
+        required, reason = self._ready_manipulation_inputs(spec, assignment, inputs, trajectories, (step_key,))
+        if execution['execution_id'] not in required:
+            self.docked_waiting[spec.task_id] = reason or 'MISSING_A3_INPUT'
+            return False
+        self.docked_waiting.pop(spec.task_id, None)
+        self.a3.inputs.update(required)
+        return True
+
+    def _pick_ready(self, state):
+        if self.docked_inputs and not self._docked_inputs_ready(state, 'load_pick_and_stow'):
+            return False
+        return not self.require_intake_surface or self._intake_pick_ready(state)
+
+    def _unload_ready(self, state):
+        return self._docked_inputs_ready(state, 'unload_place')
 
     def _intake_pick_ready(self, state):
         spec = state.spec
@@ -1024,8 +1070,9 @@ class LiveDevNode(Node):
                        for robot in assignment.robots()):
                 self.intake_waiting[spec.task_id] = 'WAITING_D1_OR_A3'
                 continue
-            required, reason = self._ready_manipulation_inputs(spec, assignment, inputs, trajectories)
-            if not required:
+            required, reason = ({}, '') if self.docked_inputs else self._ready_manipulation_inputs(
+                spec, assignment, inputs, trajectories)
+            if not required and not self.docked_inputs:
                 self.intake_waiting[spec.task_id] = reason
                 continue
             if any(identifier in self.a3.inputs and self.a3.inputs[identifier] != inputs[identifier]
@@ -1205,6 +1252,7 @@ class LiveDevNode(Node):
                           if hasattr(client, 'input_diagnostics')},
             'pending_start': list(self.pending_start),
             'intake_waiting': dict(self.intake_waiting),
+            'docked_inputs_waiting': dict(self.docked_waiting),
             'intake_waiting_for_source_surface': sorted(self.intake_pick_waiting),
             'accepted_central_plan': self.agent_plan_result,
             'd4_holds_configured': self.hold_input is not None,

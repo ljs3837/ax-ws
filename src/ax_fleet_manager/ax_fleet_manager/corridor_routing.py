@@ -4,16 +4,22 @@ from pathlib import Path
 
 from ax_corridor_manager.crossing import CorridorCrossing
 from ax_corridor_manager.manager import boottime
-from ax_corridor_manager.node import recent_robot_x
+from ax_corridor_manager.node import recent_robot_transform, recent_robot_x
 from ax_corridor_manager.policy import load_policy
 from ax_environment.regions import parse_regions
 from tf2_ros import Buffer, TransformListener
 
-from .execution_ids import CORRIDOR_APPROACH_SUFFIX, CORRIDOR_CROSSING_SUFFIX
+from .execution_ids import CORRIDOR_APPROACH_SUFFIX, CORRIDOR_CROSSING_SUFFIX, CORRIDOR_LINE_UP_SUFFIX
 from .ports import PortError
 
 
 ORIGIN_OBSERVATION_LIMIT_S = 2.0
+# Turning at the entrance smears the walls in the costmap, and Nav2 then plans through another corridor.
+ENTRY_HEADING_LIMIT_RAD = .15
+# A robot that turns toward the corridor inside the 1.5 m approach zone counts as approaching without a grant,
+# and A4 stops it mid-turn. AX_1's corners reach 1.02 m, so it turns with its centre 2.8 m from the corridor.
+LINE_UP_DISTANCE_M = 2.8
+LINE_UP_SIDE_LIMIT_M = .30
 
 
 class CorridorRouter:
@@ -133,9 +139,11 @@ class RoutePreparation:
     def __init__(self, node, navigation, regions, bounds, corridor, side, execution, tf_buffer):
         """Bind independent D1 approach and crossing legs to one D2 assignment."""
         self.navigation = navigation
+        self.buffer = tf_buffer
         self.clock = node.get_clock()
         self.assignment = {key: execution[key]
                            for key in ('assignment_id', 'assignment_generation')}
+        self.line_up_id = execution['execution_id'] + CORRIDOR_LINE_UP_SUFFIX
         self.approach_id = execution['execution_id'] + CORRIDOR_APPROACH_SUFFIX
         self.crossing = CorridorCrossing(
             node, navigation, regions, corridor, side,
@@ -145,7 +153,10 @@ class RoutePreparation:
         west, south, east, north = bounds
         x, yaw = (west - 1.8, 0.0) if side == 'west' else (east + 1.8, math.pi)
         self.approach = {'x': x, 'y': (south + north) / 2, 'yaw': yaw}
-        self.deadline = boottime() + 130.0
+        line_up_x = west - LINE_UP_DISTANCE_M if side == 'west' else east + LINE_UP_DISTANCE_M
+        self.line_up = {**self.approach, 'x': line_up_x}
+        self.lined_up = self.line_up_sent = False
+        self.deadline = boottime() + 190.0
         self.phase = 'approaching'
         self.failure = ''
         self.approach_sent = False
@@ -164,6 +175,7 @@ class RoutePreparation:
             self.crossing.abort(reason)
 
     def inhibit_owned_goals(self, reason):
+        self.navigation.inhibit_execution(self.line_up_id, reason)
         self.navigation.inhibit_execution(self.approach_id, reason)
         self.navigation.inhibit_execution(self.crossing.execution_id, reason)
 
@@ -172,7 +184,8 @@ class RoutePreparation:
         if self.phase == 'approaching':
             if boottime() >= self.deadline and not self.interrupted:
                 self.abort('D3_APPROACH_TIMEOUT')
-            self._advance_approach()
+            if self._advance_line_up():
+                self._advance_approach()
         if self.phase == 'crossing':
             waiting_for_grant = self.crossing.phase == 'entry'
             if waiting_for_grant:
@@ -201,12 +214,58 @@ class RoutePreparation:
             self.entry_started_ns = stamp
         self.entry_last_ns = stamp
 
+    def _advance_line_up(self):
+        """Turn toward the corridor before entering its approach zone; true once that is done."""
+        if self.lined_up:
+            return True
+        if not self.line_up_sent:
+            if self.interrupted:
+                self.phase = 'failed'
+                return False
+            transform = self._transform()
+            if transform is None:
+                return False
+            if (abs(transform.translation.y - self.approach['y']) < LINE_UP_SIDE_LIMIT_M
+                    and self._faces_corridor()):
+                self.lined_up = True
+                return True
+            self.line_up_sent = True
+            try:
+                self.navigation.submit(execution_id=self.line_up_id, **self.assignment, **self.line_up)
+            except (RuntimeError, ValueError) as error:
+                self.failure = f'D3_LINE_UP_SUBMIT:{error}'
+                self.phase = 'failed'
+            return False
+        row = self.navigation.get_execution(self.line_up_id)
+        state = row['state'] if row else 'UNKNOWN'
+        if self.interrupted:
+            if state not in self.crossing.TERMINAL_NAV:
+                self.navigation.inhibit_execution(self.line_up_id, self.failure)
+            self.phase = 'failed'
+        elif state in self.crossing.TERMINAL_NAV and state != 'ARRIVED':
+            self.failure = f'D3_LINE_UP_{state}'
+            self.phase = 'failed'
+        elif state == 'ARRIVED':
+            self.lined_up = self.navigation.recovery_status(self.line_up_id)['stopped_after_terminal']
+        return self.lined_up
+
+    def _transform(self):
+        return recent_robot_transform(self.buffer, self.navigation.robot, self.clock.now().nanoseconds)
+
+    def _faces_corridor(self):
+        transform = self._transform()
+        if transform is None:
+            return False
+        q = transform.rotation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y**2 + q.z**2))
+        return abs(math.remainder(yaw - self.approach['yaw'], 2 * math.pi)) < ENTRY_HEADING_LIMIT_RAD
+
     def _advance_approach(self):
         at_entrance = self.crossing.approach_observed()
         if not self.approach_sent:
             if self.interrupted:
                 self.phase = 'failed'
-            elif at_entrance:
+            elif at_entrance and self._faces_corridor():
                 self.phase = 'crossing'
             else:
                 self.approach_sent = True
@@ -224,8 +283,9 @@ class RoutePreparation:
             self.navigation.inhibit_execution(self.approach_id, self.failure)
             self.phase = 'failed'
             return
-        if state == 'ACTIVE' and (at_entrance or self.interrupted):
-            self.staging_stop = at_entrance
+        staged = at_entrance and self._faces_corridor()
+        if state == 'ACTIVE' and (staged or self.interrupted):
+            self.staging_stop = staged
             try:
                 self.navigation.cancel(self.approach_id)
             except (RuntimeError, ValueError) as error:
