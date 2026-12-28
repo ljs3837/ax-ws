@@ -189,3 +189,37 @@ def test_the_next_robot_leaves_only_when_the_previous_one_is_inside_the_corridor
     same_side, navigation = make(dict(x=-3.15, y=-3.6, yaw=0.), target=dict(x=.77, y=-2.6, yaw=0.), **options)
     same_side.advance()
     assert len(navigation.goals) == 1 and entrances == {'west': 'robot_2'}
+
+
+def test_goes_round_the_shelf_when_the_partner_is_already_docked():
+    """In w60 AX_1 turned into the slot between the docked AX_2 and the shelf and could not turn there."""
+    catalog = json.loads((ROOT / 'src/ax_fleet_manager/config/dev_live.json').read_text(encoding='utf-8'))
+    stops = {name: info['stop_poses'] for name, info in catalog['catalog']['locations'].items()
+             if name.startswith('station_')}
+    every = [item for pair in stops.values() for item in pair.items()]
+    target, partner = stops['station_src_b']['MANIPULATOR'], stops['station_src_b']['TRANSPORTER']
+    corridor_exit = dict(x=.52, y=-5.02, yaw=math.pi)
+
+    route, navigation = make(corridor_exit, target=target, others={'robot_4': partner})
+    route.stops = every
+    assert [route.advance() for _ in range(2)] == ['routing', 'aligning']
+    around, = navigation.goals
+    assert around['execution_id'] == 'run:station-round' and around['precise_stop'] is False
+    assert (around['x'], around['y']) == (pytest.approx(-5.75), pytest.approx(-1.90))
+    assert route.advance() == 'aligning' and len(navigation.goals) == 1
+    navigation.state, navigation.stopped = 'ARRIVED', True
+    assert route.advance() == 'aligning' and navigation.goals[-1]['execution_id'] == 'run:station-align'
+    assert route.advance() == 'aligning'
+    navigation.state, navigation.stopped = 'ARRIVED', True
+    assert route.advance() == 'ready' and len(navigation.goals) == 2
+
+    # Without a docked partner, or coming from behind the stop, the direct way stays.
+    for start, name, role, other in (
+            (corridor_exit, 'station_src_b', 'MANIPULATOR', dict(x=17.5, y=-1.73, yaw=0.)),
+            (corridor_exit, 'station_src', 'MANIPULATOR', stops['station_src']['TRANSPORTER']),
+            (dict(x=13.1, y=0., yaw=0.), 'station_dst', 'MANIPULATOR', stops['station_dst']['TRANSPORTER']),
+            (dict(x=13.1, y=0., yaw=0.), 'station_dst_b', 'MANIPULATOR', stops['station_dst_b']['TRANSPORTER'])):
+        route, navigation = make(start, target=stops[name][role], others={'robot_4': other})
+        route.stops = every
+        route.advance(), route.advance()
+        assert [goal['execution_id'] for goal in navigation.goals] == ['run:station-align']

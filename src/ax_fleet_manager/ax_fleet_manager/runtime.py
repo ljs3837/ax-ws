@@ -112,6 +112,8 @@ def prestart_replacement_state(state):
 
 
 # 원장 쓰기를 생략할 수 있는 사건 종류(관측·주기)
+# Submitting one navigation goal takes about 60 ms.
+ROUTE_SLICE_S = .05
 SKIPPABLE_EVENTS = (ObservationReceived, Tick)
 
 
@@ -147,6 +149,7 @@ class GroupRuntime:
         self.fault = None
         self.notes = []
         self.navigation_routes = {}
+        self.next_route = None
         # 관측·Tick 판정 축약으로 원장 쓰기를 생략한 횟수와 그 판정 사유별 횟수((작업, 사유) → 횟수)
         self.skipped_observation_writes = 0
         self.skipped_observation_reasons = Counter()
@@ -501,8 +504,16 @@ class GroupRuntime:
         self._send_final_navigation(task_id, intent, port)
 
     def poll_navigation_routes(self):
-        """Complete staged passages before committing the final D1 goal UUID."""
-        for execution_id, (task_id, intent, port, route) in tuple(self.navigation_routes.items()):
+        """Complete staged passages before committing the final D1 goal UUID.
+
+        Sending goals for four robots in one call kept the lidar callbacks waiting for 0.5 s, so D1 stopped the
+        robots for stale scans (w45, w52, w53). The routes left when the slice ends come first in the next call.
+        """
+        started = time.monotonic()
+        routes = list(self.navigation_routes.items())
+        first = next((i for i, (key, _) in enumerate(routes) if key == self.next_route), 0)
+        self.next_route = None
+        for execution_id, (task_id, intent, port, route) in routes[first:] + routes[:first]:
             state = self.registry.states[task_id]
             run = state.steps[intent.step_key]
             assignment = state.assignment
@@ -511,6 +522,10 @@ class GroupRuntime:
             allowed = (allowed and run.status == 'STAGING' and assignment is not None
                        and assignment.assignment_id == intent.execution['assignment_id']
                        and assignment.assignment_generation == intent.execution['assignment_generation'])
+            if allowed and time.monotonic() - started >= ROUTE_SLICE_S:
+                # A route that lost its permission is still aborted in this call.
+                self.next_route = self.next_route or execution_id
+                continue
             try:
                 if not allowed:
                     route.abort(blocked or 'D3_ROUTE_NO_LONGER_AUTHORIZED')

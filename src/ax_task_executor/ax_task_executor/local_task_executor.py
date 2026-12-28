@@ -153,7 +153,9 @@ class LocalTaskExecutor(MockExecutor):
                 AssignmentCheckResponse, prefix + '/response',
                 self.authority.confirm_assignment, event_qos, callback_group=group)
             self.assignment_monitor = AssignmentMonitor(
-                self.authority, self.request_assignment_check)
+                # D4 승인은 1.0초만 유효하다. 0.5초 간격이면 응답이 0.3초만 늦어도 팔 동작 중에
+                # 권한이 끊긴다. 유효시간은 그대로 두고 더 자주 확인한다.
+                self.authority, self.request_assignment_check, period_s=0.25)
             self.assignment_clock = Clock(clock_type=ClockType.STEADY_TIME)
             self.assignment_timer = self.create_timer(
                 # 첫 확인뿐 아니라 이후 모든 주기 확인에도 예외 보호를 적용합니다.

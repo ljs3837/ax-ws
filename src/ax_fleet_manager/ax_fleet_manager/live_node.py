@@ -33,6 +33,7 @@ from ax_interfaces.msg import (
 )
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.clock import Clock, ClockType
+from rclpy.exceptions import InvalidHandle
 from rclpy.executors import (
     ConditionReachedException, ExternalShutdownException, ShutdownException,
     SingleThreadedExecutor, TimeoutException,
@@ -96,6 +97,10 @@ class CallbackStats:
         return out
 
 
+LONG_CALLBACK_S = .02
+FIRST_INPUTS = ('sub:clock', 'sub:scan', 'sub:health')
+
+
 class TimedExecutor(SingleThreadedExecutor):
     """SingleThreadedExecutor와 같되, 실행한 콜백 하나의 처리 시간을 실체 종류별로 기록한다.
 
@@ -119,16 +124,46 @@ class TimedExecutor(SingleThreadedExecutor):
 
         started = time.perf_counter()
         label = self.label_of(entity)
+        self._record_interval(entity, label, started)
+        handler()
+        elapsed = time.perf_counter() - started
+        self.stats.record('executor:' + label, elapsed)
+        if handler.exception() is not None:
+            raise handler.exception()
+        handler.result()
+        if elapsed >= LONG_CALLBACK_S:
+            self.read_waiting_inputs()
+
+    def _record_interval(self, entity, label, started):
         if label.startswith('sub:'):
             previous = self.last_start.get(id(entity))
             if previous is not None:
                 self.stats.record('interval:' + label, started - previous)
             self.last_start[id(entity)] = started
-        handler()
-        self.stats.record('executor:' + label, time.perf_counter() - started)
-        if handler.exception() is not None:
-            raise handler.exception()
-        handler.result()
+
+    def read_waiting_inputs(self):
+        """Read the newest navigation inputs before any timer judges their age.
+
+        rclpy runs ready timers before subscriptions. After a long callback the D1 watchdog therefore stopped
+        robots for stale scans while newer scans were already waiting here (w45, w52-w54).
+        """
+        waiting = {label: [] for label in FIRST_INPUTS}
+        for node in self.get_nodes():
+            for subscription in node.subscriptions:
+                label = self.label_of(subscription)
+                if label in waiting:
+                    waiting[label].append(subscription)
+        # The clock comes first, because a scan newer than the known time has to wait for it.
+        for label in FIRST_INPUTS:
+            for subscription in waiting[label]:
+                try:
+                    with subscription.handle:
+                        taken = subscription.handle.take_message(subscription.msg_type, subscription.raw)
+                except InvalidHandle:  # Destroyed during shutdown.
+                    continue
+                if taken is not None:
+                    self._record_interval(subscription, label, time.perf_counter())
+                    subscription.callback(taken[0])
 
 
 # D1 NavigationClient 클래스(설치 모듈 ax_navigation). 없으면 시작 거부
@@ -735,6 +770,8 @@ class LiveDevNode(Node):
                 if decision.next_state.task_state == gm.TASK_RUNNING:
                     self.pending_start.remove(task_id)
                     self.get_logger().info(f'작업 시작: {task_id} {state.assignment.robots()}')
+                    # Starting two tasks in one callback delays the lidar callbacks of all robots.
+                    break
 
         expired = time.monotonic() > self.start_deadline
         if self.pending_start and not self.start_timed_out and expired:

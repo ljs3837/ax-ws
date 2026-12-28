@@ -5,3 +5,7 @@
     update_min_a: 0.04
     update_min_d: 0.12
     max_beams: 120
+    # With 500 particles the reported spread along a corridor varied by chance and once passed the 0.25 m limit
+    # (w58). On one recorded four-robot run, 32 replayed crossings per setting gave a largest spread of 0.231 m
+    # with 500 and 0.191 m with 2000, and a position error of 0.051 m and 0.034 m rms.
+    min_particles: 2000

@@ -17,6 +17,7 @@ CORRIDOR_APPROACH_SUFFIX = ':d3-approach'
 CORRIDOR_CROSSING_SUFFIX = ':d3-crossing'
 CORRIDOR_SETTLE_SUFFIX = ':d3-settle'
 STATION_EXIT_SUFFIX = ':station-exit'
+STATION_ROUND_SUFFIX = ':station-round'
 STATION_ALIGN_SUFFIX = ':station-align'
 INTAKE_ACTION_GROUPS = (
     ('load_pick_and_stow', 'PICK_AND_STOW'),

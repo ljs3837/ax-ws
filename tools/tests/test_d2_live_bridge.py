@@ -109,6 +109,37 @@ def test_final_d1_goal_waits_for_completed_staging(tmp_path):
         world.close()
 
 
+def test_routes_share_the_executor_with_sensor_callbacks(monkeypatch):
+    from ax_fleet_manager import runtime as module
+
+    clock = SimpleNamespace(now=0.)
+    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: clock.now))
+    calls, execution = [], {'assignment_id': 'a', 'assignment_generation': 1}
+
+    def advance(name):
+        calls.append(name)
+        clock.now += .06  # One goal submission.
+        return 'waiting'
+
+    names = ['r1', 'r2', 'r3', 'r4']
+    states = {name: SimpleNamespace(
+        steps={'nav': SimpleNamespace(status='STAGING')}, inhibit=[], cancel_requested=False, hold_ids=(),
+        assignment=SimpleNamespace(assignment_id='a', assignment_generation=1)) for name in names}
+    routes = {name: (name, SimpleNamespace(step_key='nav', execution=execution), None, SimpleNamespace(
+        advance=lambda name=name: advance(name), abort=lambda reason, name=name: calls.append('abort ' + name)))
+        for name in names}
+    runtime = SimpleNamespace(navigation_routes=routes, next_route=None, fault='', clock=lambda: None,
+                              registry=SimpleNamespace(states=states), _dispatch_block_reason=lambda state, now: '')
+    for _ in range(5):
+        module.GroupRuntime.poll_navigation_routes(runtime)
+    assert calls == ['r1', 'r2', 'r3', 'r4', 'r1']
+    # A route without permission does not wait for its turn.
+    calls.clear()
+    states['r4'].cancel_requested = True
+    module.GroupRuntime.poll_navigation_routes(runtime)
+    assert calls == ['r2', 'abort r4', 'r4']
+
+
 def test_cancel_during_staging_never_sends_final_goal(tmp_path):
     world, staged = setup_staged_route(tmp_path)
     try:

@@ -21,7 +21,7 @@ from . import group_model as gm
 from .dev_fixtures import standard_plan_dicts
 from .execution_ids import (CORRIDOR_APPROACH_SUFFIX, CORRIDOR_CROSSING_SUFFIX, CORRIDOR_LINE_UP_SUFFIX,
                             CORRIDOR_SETTLE_SUFFIX, STATION_ALIGN_SUFFIX,
-                            STATION_EXIT_SUFFIX)
+                            STATION_EXIT_SUFFIX, STATION_ROUND_SUFFIX)
 from .group_events import AssignRoles, GoalResponse, ObservationReceived, StartTask
 from .inventory import parse_catalog
 from .live_adapters import actuation_observation, actuation_rejection, d1_result_event
@@ -184,7 +184,7 @@ class LiveBridge:
             row, problem = self._read(robot_id, execution_id)
             stage_found = False
             for suffix in (STATION_EXIT_SUFFIX, CORRIDOR_LINE_UP_SUFFIX, CORRIDOR_APPROACH_SUFFIX, CORRIDOR_CROSSING_SUFFIX,
-                           CORRIDOR_SETTLE_SUFFIX, STATION_ALIGN_SUFFIX):
+                           CORRIDOR_SETTLE_SUFFIX, STATION_ROUND_SUFFIX, STATION_ALIGN_SUFFIX):
                 stage_id = execution_id + suffix
                 stage, _ = self._read(robot_id, stage_id)
                 if stage is None:

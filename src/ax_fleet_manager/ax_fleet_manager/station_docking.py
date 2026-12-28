@@ -4,7 +4,7 @@ import math
 from ax_corridor_manager.manager import boottime
 from ax_corridor_manager.node import recent_robot_transform
 
-from .execution_ids import STATION_ALIGN_SUFFIX, STATION_EXIT_SUFFIX
+from .execution_ids import STATION_ALIGN_SUFFIX, STATION_EXIT_SUFFIX, STATION_ROUND_SUFFIX
 
 # Neither robot can turn between its neighbour and the shelf, and B4 forbids turning while anything is
 # within 1.0 m of a lidar. These distances keep the shelf and the partner outside that range in a turn.
@@ -17,7 +17,14 @@ LANE_HALF_WIDTH_M = 1.0
 LANE_MARGIN_M = 1.7
 # AX_1's corners reach 1.02 m, and the other robot needs room for its own.
 PATH_CLEARANCE_M = 1.9
-LEG_TIMEOUT_S = 240.
+# With the partner docked, the free slot beside it can look just wide enough to the planner, and a robot that
+# turns into it is stopped by the shelf (w60). It then goes round the shelf side through this point, which is
+# far enough from the shelf to turn.
+PARTNER_DISTANCE_M = 1.6
+ROUND_SIDE_M, ROUND_BACK_M = 2.6, 1.05
+# Only detects a leg that hangs. The way round a docked partner takes 125 s with four robots, and the single
+# parking correction that Nav2 may make takes 150 s more (w51). D2 still limits the whole move to 600 s.
+LEG_TIMEOUT_S = 360.
 TERMINAL = ('ARRIVED', 'ABORTED', 'CANCELED', 'REJECTED', 'UNKNOWN')
 
 
@@ -59,7 +66,7 @@ class StationRoute:
         # Robots turn at one point per warehouse, so the next one leaves its stop only when the previous one
         # is inside the corridor. A robot that fails there keeps its entry.
         self.side, self.entrances, self.entrance = side, entrances, None
-        self.waiting = ''
+        self.waiting, self.rounding = '', False
         self.phase, self.leg, self.failure, self.interrupted = 'leaving', None, '', False
         self.pose_deadline = boottime() + 2.
 
@@ -126,6 +133,27 @@ class StationRoute:
                 return stop
         return None
 
+    def _way_round(self, pose):
+        """A point beyond the shelf when the docked partner stands between this robot and its stop."""
+        ahead, side, _ = relative(self.target, pose)
+        if ahead < 1.:
+            return None
+        for robot in self.robots:
+            other = None if robot == self.navigation.robot else self._pose(robot)
+            stop = self._stop_of(other) if other else None
+            if stop is None:
+                continue
+            along, partner, angle = relative(self.target, stop)
+            if (abs(angle) < .1 and abs(along) < .5 and .5 < abs(partner) < PARTNER_DISTANCE_M
+                    and side * partner > 0):
+                c, s = math.cos(self.target['yaw']), math.sin(self.target['yaw'])
+                away = -math.copysign(ROUND_SIDE_M, partner)
+                x = self.target['x'] - ROUND_BACK_M * c - away * s
+                y = self.target['y'] - ROUND_BACK_M * s + away * c
+                start = align_pose(self.target, self.stops)
+                return dict(x=x, y=y, yaw=math.atan2(start['y'] - y, start['x'] - x))
+        return None
+
     def _exit_goal(self, pose):
         stop = self._stop_of(pose)
         if stop is None:
@@ -168,6 +196,10 @@ class StationRoute:
             if not self._leg_finished():
                 return self.phase
             self.leg = None
+            if self.rounding:
+                self.rounding = False
+                self._submit(STATION_ALIGN_SUFFIX, align_pose(self.target, self.stops), 'destination')
+                return self.phase
             self.phase = 'routing' if self.phase == 'leaving' else 'ready'
         elif self.phase == 'leaving':
             pose = self._pose()
@@ -210,6 +242,11 @@ class StationRoute:
                     return self.phase
                 self.waiting = ''
                 self.phase = 'aligning'
+                way_round = self._way_round(pose) if pose is not None else None
+                if way_round:
+                    self.rounding = True
+                    self._submit(STATION_ROUND_SUFFIX, way_round, False)
+                    return self.phase
                 self._submit(STATION_ALIGN_SUFFIX, align_pose(self.target, self.stops), 'destination')
         return self.phase
 

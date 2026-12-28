@@ -21,8 +21,12 @@ ENTRY_HEADING_LIMIT_RAD = .15
 # and A4 stops it mid-turn. AX_1's corners reach 1.02 m, which leaves .53 m for the arrival tolerance and
 # the pose uncertainty when the goal is 3.05 m from the corridor (.28 m was not enough in one Gazebo run).
 LINE_UP_DISTANCE_M = 3.05
-# A docking line that starts closer than this to the exit is entered under the same grant.
-SETTLE_DISTANCE_M = 2.8
+# A docking line that starts closer than this to the exit is entered under the same grant. AX_2 turning 3.1 m
+# from the exit still covered the exit goal of the next robot, which found no path inside the corridor (w56).
+SETTLE_DISTANCE_M = 3.4
+# Counts the wait for the robot ahead (up to 175 s with its docking line) and the own crossing and docking
+# line (195 s). D2 still limits the whole move to 600 s.
+CROSSING_TIMEOUT_S = 480.0
 LINE_UP_SIDE_LIMIT_M = .30
 
 
@@ -164,7 +168,7 @@ class RoutePreparation:
         self.crossing = CorridorCrossing(
             node, navigation, regions, corridor, side,
             execution_id=execution['execution_id'] + CORRIDOR_CROSSING_SUFFIX,
-            **self.assignment, timeout_s=360.0, tf_buffer=tf_buffer, settle=settle,
+            **self.assignment, timeout_s=CROSSING_TIMEOUT_S, tf_buffer=tf_buffer, settle=settle,
         )
         x, yaw = (west - 1.8, 0.0) if side == 'west' else (east + 1.8, math.pi)
         self.approach = {'x': x, 'y': (south + north) / 2, 'yaw': yaw}

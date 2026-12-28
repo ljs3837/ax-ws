@@ -132,3 +132,43 @@ def test_intake_subscribes_to_observations_once_time_is_valid(tmp_path):
         node.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+# 긴 콜백 뒤에는 이미 도착한 LiDAR 자료를 타이머(D1 감시)보다 먼저 읽는다
+def test_waiting_scan_is_read_before_the_timers_after_a_long_callback():
+    import time
+
+    from ax_fleet_manager.live_node import CallbackStats, TimedExecutor
+    from sensor_msgs.msg import LaserScan
+
+    rclpy.init()
+    try:
+        node = rclpy.create_node('d2_input_order')
+        events, armed = [], [False]
+        publisher = node.create_publisher(LaserScan, 'scan_filtered', 1)
+        node.create_subscription(LaserScan, 'scan_filtered', lambda message: events.append('scan'), 1)
+
+        def long_callback():
+            if armed[0]:
+                armed[0] = False
+                events.clear()
+                publisher.publish(LaserScan())
+                time.sleep(.1)
+
+        node.create_timer(.01, long_callback)
+        node.create_timer(.01, lambda: events.append('watchdog'))
+        executor = TimedExecutor(CallbackStats(), lambda entity: 'sub:scan' if getattr(
+            entity, 'topic_name', '').endswith('scan_filtered') else 'other')
+        executor.add_node(node)
+        deadline = time.monotonic() + 5
+        while not publisher.get_subscription_count() and time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=.05)
+        for _ in range(10):
+            armed[0] = True
+            while (armed[0] or len(events) < 2) and time.monotonic() < deadline + 5:
+                executor.spin_once(timeout_sec=.05)
+            assert events[0] == 'scan' and events.count('scan') == 1
+        executor.shutdown()
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()

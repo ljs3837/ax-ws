@@ -163,7 +163,14 @@ def test_a_stop_beside_the_exit_is_lined_up_before_the_corridor_is_released(rout
                                               router.bounds['corridor_1'], 'corridor_1', 'east', execution, None,
                                               align_pose(stop))
         settled[role] = made.call_args.kwargs['settle']
-    assert settled['TRANSPORTER'] is None and settled['MANIPULATOR'][0] == 'run:d3-settle'
+    # Both stand in the way of the next robot's exit goal while they turn (w56).
+    assert all(settled[role][0] == 'run:d3-settle' for role in ('TRANSPORTER', 'MANIPULATOR'))
+    for stop in parse_catalog(fixture['catalog']).get('station_src_b')['stop_poses'].values():
+        with patch.object(corridor_routing, 'CorridorCrossing') as made:
+            corridor_routing.RoutePreparation(Row(get_clock=lambda: None), Row(robot='robot_1'), router.regions,
+                                              router.bounds['corridor_1'], 'corridor_1', 'east', execution, None,
+                                              align_pose(stop))
+        assert made.call_args.kwargs['settle'] is None
 
     sent, rows, stopped = [], {'run:d3-crossing': dict(state='ARRIVED')}, dict(stopped_after_terminal=False)
     leg = object.__new__(d3.CorridorCrossing)

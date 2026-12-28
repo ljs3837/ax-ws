@@ -417,7 +417,7 @@ A가 자기 세션 ID(`a_session_id`)를 넣어 `assignment_check/request`를 �
 | D-04 | QoS 프로필 | 2.4절의 STATE·EVENT·SENSOR 3종 | 전원 | |
 | D-05 | 상태 Topic 주기·만료 | 변경 시 발행 Topic은 + 1 Hz 재발행·3.0 s, 안전 10 Hz·0.5 s, 구동 상태 20 Hz·0.3 s, 위치 신뢰성 5 Hz·1.0 s, 통로 관측 5 Hz·1.0 s, 부착 신호 20 Hz·0.3 s, 보유 판정 10 Hz·0.5 s, 적재 판정 10 Hz·0.5 s, 시간 유효성 1 Hz·3.0 s | 각 생산자 | |
 | D-06 | 실제 정지 판정 | 선속도 ≤ 0.01 m/s, 각속도 ≤ 0.02 rad/s, 팔 관절 속도 ≤ 0.01 rad/s가 0.5 s 이상 유지 | A4·B4·D2 | |
-| D-07 | 배정 확인·lease 시간 | 배정 확인 유효 시간 H = 2.0 s(요청 0.5 s마다), lease 상한 1.5 s(C 갱신 0.5 s마다) | A3·C4·D4 | |
+| D-07 | 배정 확인·lease 시간 | 배정 확인 유효 시간 H = 최대 2.0 s(시뮬레이션 D4 응답은 1.0 s, 요청 0.25 s마다), lease 상한 1.5 s(C 갱신 0.5 s마다) | A3·C4·D4 | |
 | D-08 | 적재 LOST 판정 | 접촉이 끊겨도 영역 안이면 `UNKNOWN`. 접촉 끊김 1.0 s 이상 + 허용 영역 이탈이면 `LOST`. 허용 영역 치수는 A1 모델 확정 후 | A3·D2 | |
 | D-09 | sim time 감시 | 측정 창 5 s, 허용 RTF 0.5~1.5, `/clock`이 3 s 진행하지 않으면 `PAUSED` | A4·D4 | |
 | D-10 | 로컬 작업 종류 | `LOCK_HANDOFF`·`UNLOCK_HANDOFF`·`PICK_AND_STOW`·`UNLOAD_AND_PLACE`·`CONFIRM_LOAD`·`RETRACT_ARM` 6종 | A3·D2 | |

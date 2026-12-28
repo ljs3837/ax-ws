@@ -56,6 +56,20 @@ class AssignmentMonitorTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 2)
         self.assertNotEqual(self.sent[0][0], self.sent[1][0])
 
+    def test_executor_checks_often_enough_for_a_late_answer(self):
+        # D4 승인은 1.0초만 유효하다. 답이 0.4초 늦어도 팔 허가에 0.2초 넘게 남아야 한다.
+        import re
+        source = (Path(__file__).resolve().parents[2] / 'src/ax_task_executor/ax_task_executor'
+                  / 'local_task_executor.py').read_text(encoding='utf-8')
+        period = float(re.search(r'request_assignment_check, period_s=([\d.]+)\)', source)[1])
+        timer = float(re.search(r'\n +([\d.]+), lambda: self\.assignment_monitor', source)[1])
+        self.assertGreater(1.0 - (period + timer) - 0.4, 0.2)
+        monitor = AssignmentMonitor(self.authority, self.send, period_s=period)
+        monitor.start(self.execution)
+        self.now += period
+        monitor.tick()
+        self.assertEqual(len(self.sent), 2)
+
     def test_missing_d4_response_never_grants_authority(self):
         self.monitor.start(self.execution)
         self.now += 5
