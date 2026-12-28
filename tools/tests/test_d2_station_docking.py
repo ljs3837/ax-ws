@@ -133,6 +133,25 @@ def test_exit_waits_until_the_lane_ahead_is_free():
     ahead.update(x=12.)
     assert route.advance() == 'leaving' and len(navigation.goals) == 1
 
+
+def test_partners_that_move_within_one_warehouse_go_one_after_the_other():
+    """The poses of w31, where both robots started together and AX_2 stopped for a collision ahead."""
+    first, second = dict(x=-.5, y=-3.65, yaw=math.pi / 2), dict(x=.77, y=-3.65, yaw=math.pi / 2)
+    near, far = (dict(x=x, y=-2.95, yaw=-math.pi / 2) for x in (-1.88, -3.15))
+
+    route, navigation = make(first, target=near, others={'robot_2': second})
+    assert [route.advance() for _ in range(2)] == ['routing', 'aligning'] and len(navigation.goals) == 1
+
+    route, navigation = make(second, target=far, others={'robot_2': first})
+    route.stops = [('TRANSPORTER', near)]
+    for x, y in ((-.5, -3.65), (-1.2, -2.), (-1.88, -.85)):
+        first.update(x=x, y=y)
+        assert route.advance() in ('leaving', 'routing') and not navigation.goals
+    assert route.waiting == 'ALIGN_PATH_OCCUPIED'
+    first.update(near)
+    assert route.advance() == 'aligning' and len(navigation.goals) == 1
+
+
 def test_the_next_robot_leaves_only_when_the_previous_one_is_inside_the_corridor():
     entrances = {}
     options = dict(side=lambda x: 'west' if x < 2.6 else 'east', entrances=entrances)

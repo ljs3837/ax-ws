@@ -12,6 +12,8 @@ ALIGN_DISTANCE_M = 2.1
 EXIT_DISTANCE_M = 2.25
 LANE_HALF_WIDTH_M = 1.0
 LANE_MARGIN_M = 1.7
+# AX_1's corners reach 1.02 m, and the other robot needs room for its own.
+PATH_CLEARANCE_M = 1.9
 LEG_TIMEOUT_S = 240.
 TERMINAL = ('ARRIVED', 'ABORTED', 'CANCELED', 'REJECTED', 'UNKNOWN')
 
@@ -75,6 +77,27 @@ class StationRoute:
                 return True
         return False
 
+    def _path_blocked(self, pose, goal):
+        """Another robot that has not docked yet is ahead near the straight way, or its position is unknown."""
+        dx, dy = goal['x'] - pose['x'], goal['y'] - pose['y']
+        length = math.hypot(dx, dy)
+        if length < .05:
+            return False
+        for robot in self.robots:
+            if robot == self.navigation.robot:
+                continue
+            other = self._pose(robot)
+            if other is None:
+                return True
+            if self._stop_of(other):
+                continue  # It stays there, so Nav2 can plan around it.
+            ox, oy = other['x'] - pose['x'], other['y'] - pose['y']
+            ahead = (ox * dx + oy * dy) / length
+            nearest = min(ahead, length)
+            if ahead > 0 and math.hypot(ox - nearest * dx / length, oy - nearest * dy / length) < PATH_CLEARANCE_M:
+                return True
+        return False
+
     def _take_entrance(self, pose):
         """Reserve the turning point before the corridor; a move within one warehouse needs none."""
         side = self.side(pose['x']) if self.side else None
@@ -85,14 +108,21 @@ class StationRoute:
         self.entrance = side
         return True
 
-    def _exit_goal(self, pose):
+    def _stop_of(self, pose):
+        """The stop that a robot stands at, if any."""
         for _, stop in self.stops:
             ahead, side, angle = relative(stop, pose)
             if math.hypot(ahead, side) < .2 and abs(angle) < .15:
-                distance = EXIT_DISTANCE_M - ahead
-                return dict(x=pose['x'] + distance * math.cos(pose['yaw']),
-                            y=pose['y'] + distance * math.sin(pose['yaw']), yaw=pose['yaw'])
+                return stop
         return None
+
+    def _exit_goal(self, pose):
+        stop = self._stop_of(pose)
+        if stop is None:
+            return None
+        distance = EXIT_DISTANCE_M - relative(stop, pose)[0]
+        return dict(x=pose['x'] + distance * math.cos(pose['yaw']),
+                    y=pose['y'] + distance * math.sin(pose['yaw']), yaw=pose['yaw'])
 
     def _fail(self, reason):
         self.failure, self.phase = self.failure or reason, 'failed'
@@ -164,6 +194,11 @@ class StationRoute:
                 if pose is not None and lined_up(pose, self.target):
                     self.phase = 'ready'
                     return self.phase
+                # Partners that move to another stop in one warehouse start side by side. The one in front goes first.
+                if self.route is None and (pose is None or self._path_blocked(pose, align_pose(self.target))):
+                    self.waiting = 'ALIGN_PATH_OCCUPIED'
+                    return self.phase
+                self.waiting = ''
                 self.phase = 'aligning'
                 self._submit(STATION_ALIGN_SUFFIX, align_pose(self.target), 'destination')
         return self.phase

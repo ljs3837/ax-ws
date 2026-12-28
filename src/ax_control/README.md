@@ -105,7 +105,7 @@ ros2 launch ax_control simulation.launch.py robot_ids:=robot_1 gui:=false safety
 
 | 토픽 | 주기 | 쓸 수 있는 값 | 한계 |
 |---|---|---|---|
-| `joint_states` | 100 Hz | 관절 위치·속도 | 바퀴 `effort`는 NaN이므로 쓰지 않는다 |
+| `joint_states` | 100 Hz(운반 시험용 `handling` 프로필은 50 Hz) | 관절 위치·속도 | 바퀴 `effort`는 NaN이므로 쓰지 않는다 |
 | `diff_drive_controller/odom` | 50 Hz | 선속도·각속도 | 바퀴 회전으로 계산하므로 차체 미끄러짐을 보지 못한다 |
 
 현재 주행 제한(직진 0.67 m/s·0.67 m/s², 회전 0.50 rad/s·0.20 rad/s²)과 12컵 헤드, 무부하에서 잰 2회 평균이다(2026-11-06, `check_stop_feedback.py --repeats 2`).

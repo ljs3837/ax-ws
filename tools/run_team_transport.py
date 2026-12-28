@@ -765,11 +765,23 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse
                 state.remove_pending_request(pending)
         else:
             raise RuntimeError(f'{robot} Nav2 lifecycle did not answer status')
-        request = life.call_async(ManageLifecycleNodes.Request(command=0))
-        wait(f'{robot} Nav2 lifecycle active', request.done, 70)
-        if not request.result().success:
-            raise RuntimeError(f'{robot} Nav2 activation failed')
-        wait_for_static_costmap(node, f'/ax/{robot}', wait)
+        def manage(command, label):
+            request = life.call_async(ManageLifecycleNodes.Request(command=command))
+            wait(label, request.done, 70)
+            if not request.result().success:
+                raise RuntimeError(f'{label}: refused')
+
+        for attempt in range(4):
+            manage(ManageLifecycleNodes.Request.STARTUP, f'{robot} Nav2 lifecycle active')
+            try:
+                wait_for_static_costmap(node, f'/ax/{robot}', wait, 20 if attempt == 3 else 7)
+                break
+            except TimeoutError:
+                if attempt == 3:
+                    raise
+                # With SROS 2 a costmap can miss the only publication of the latched map and never get it.
+                # A reset makes a new subscription. The robot has no goal yet.
+                manage(ManageLifecycleNodes.Request.RESET, f'{robot} Nav2 reset because its map is missing')
 
     def lookup(frame, child):
         try:

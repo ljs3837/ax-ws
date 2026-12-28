@@ -132,6 +132,16 @@ def large_data_env(package_share):
     return {DDS_PROFILE_ENV: str(profile)}
 
 
+def profiled_controllers(controllers, profile):
+    """Apply the controller rates of a simulation profile."""
+    if 'controller_rate_hz' in profile:
+        controllers['/**/controller_manager']['ros__parameters']['update_rate'] = profile['controller_rate_hz']
+    if 'joint_state_rate_hz' in profile:
+        controllers['/**/joint_state_broadcaster'] = {
+            'ros__parameters': {'update_rate': profile['joint_state_rate_hz']}}
+    return controllers
+
+
 def performance_world(world, runtime_path, *, step_ms=2, profile=None, serial_postupdates=False,
                       stage_sample=None):
     """Write Gazebo overrides to a private copy of the installed world."""
@@ -226,9 +236,8 @@ def setup(context):
     # Fresh per-run files prevent concurrent launch instances overwriting configurations.
     runtime = tempfile.TemporaryDirectory(prefix='ax-w1-')
     runtime_path = Path(runtime.name)
-    if control and 'controller_rate_hz' in profile:
-        controllers = yaml.safe_load(common_controllers.read_text(encoding='utf-8'))
-        controllers['/**/controller_manager']['ros__parameters']['update_rate'] = profile['controller_rate_hz']
+    if control and ('controller_rate_hz' in profile or 'joint_state_rate_hz' in profile):
+        controllers = profiled_controllers(yaml.safe_load(common_controllers.read_text(encoding='utf-8')), profile)
         common_controllers = runtime_path / COMMON_CONTROLLER_FILE
         common_controllers.write_text(yaml.safe_dump(controllers, sort_keys=False), encoding='utf-8')
     selected_world = LaunchConfiguration('world').perform(context)

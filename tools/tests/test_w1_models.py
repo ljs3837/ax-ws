@@ -265,6 +265,18 @@ class Models(unittest.TestCase):
                          ET.tostring(ET.fromstring(original)))
         self.assertEqual(source.read_bytes(), original)
 
+    def test_handling_profile_slows_joint_states_but_not_the_control_loop(self):
+        # At 100 Hz a late /clock gave two samples one stamp, which restarts the A4 stop confirmation.
+        launch = module(PKG / 'launch/robot_test.launch.py', 'w1_handling_launch')
+        load = lambda path: launch.yaml.safe_load(path.read_text(encoding='utf-8'))
+        common = ROOT / 'src/ax_control/config/common_controllers.yaml'
+        profile = load(PKG / 'config/handling_profile.yaml')
+        configured = launch.profiled_controllers(load(common), profile)
+        broadcaster = configured.pop('/**/joint_state_broadcaster')
+        self.assertEqual(broadcaster, {'ros__parameters': {'update_rate': 50}})
+        self.assertEqual(configured, load(common))
+        self.assertEqual(launch.profiled_controllers(load(common), {}), load(common))
+
     def test_low_load_profile_keeps_the_world_and_publishes_only_robot_poses(self):
         launch = module(PKG / 'launch/robot_test.launch.py', 'w1_low_load_launch')
         profile = launch.yaml.safe_load((PKG / 'config/low_load_profile.yaml').read_text(encoding='utf-8'))

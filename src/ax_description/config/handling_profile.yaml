@@ -3,6 +3,10 @@
 # the camera uses a divisor of it. Misaligned 25/30/3 Hz rates ran four robots at about 0.44x real time.
 # The approximate PGS solver gives a parked AX_1 one-step column speed spikes of 0.011-0.018 rad/s
 # (13 in 38 s of holding still; none with these DART defaults), above the 0.01 rad/s stop criterion.
+# joint_states are stamped from the /clock topic. With four robots /clock arrives late now and then, and at
+# 100 Hz two different samples got the same stamp (79-554 per robot and trial, none for the 50 Hz odometry).
+# The A4 gate has to restart its stop confirmation for each one.
+joint_state_rate_hz: 50
 camera_width: 320
 camera_rate_hz: 2.5
 lidar_rate_hz: 10
