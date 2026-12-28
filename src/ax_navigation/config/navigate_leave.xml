@@ -5,7 +5,16 @@
     <Sequence>
       <HandoffSegment goal="{goal}" map_path="{global_segment}" local_path="{segment}"
                       toward_goal="true" max_distance="2.4"/>
-      <IsPathValid path="{global_segment}"/>
+      <!-- Marks made before a long stop can be stale by now. Refill the map from the lidars once and check again. -->
+      <Fallback>
+        <IsPathValid path="{global_segment}"/>
+        <Sequence>
+          <ClearEntireCostmap service_name="global_costmap/clear_entirely_global_costmap"/>
+          <Delay delay_msec="1500">
+            <IsPathValid path="{global_segment}"/>
+          </Delay>
+        </Sequence>
+      </Fallback>
       <FollowPath path="{segment}" controller_id="FollowWait" goal_checker_id="destination_goal_checker"
                   progress_checker_id="wait_correction_progress"/>
     </Sequence>

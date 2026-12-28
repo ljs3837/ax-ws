@@ -1,4 +1,5 @@
 """D1 only: consumes B2 map/TF; publishes TwistStamped exclusively to A4 input."""
+import os
 from pathlib import Path
 import tempfile
 import yaml
@@ -7,7 +8,8 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler
 from launch.event_handlers import OnShutdown
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
+from launch_ros.actions import ComposableNodeContainer, Node
+from launch_ros.descriptions import ComposableNode
 
 
 def parameters(robot, mobility, tree):
@@ -105,13 +107,27 @@ def setup(context):
         path = Path(runtime.name) / (robot + '.yaml')
         path.write_text(yaml.safe_dump(data))
         namespace = '/ax/' + robot
-        for package, executable in [('nav2_controller', 'controller_server'),
-                                    ('nav2_planner', 'planner_server'),
-                                    ('nav2_bt_navigator', 'bt_navigator')]:
-            actions.append(Node(package=package, executable=executable, namespace=namespace,
-                output='screen', parameters=[str(path)],
-                remappings=[('tf', '/tf'), ('tf_static', '/tf_static'),
-                            ('cmd_vel', 'nav/cmd_vel')]))
+        servers = [('nav2_controller', 'nav2_controller::ControllerServer', 'controller_server'),
+                   ('nav2_planner', 'nav2_planner::PlannerServer', 'planner_server'),
+                   ('nav2_bt_navigator', 'nav2_bt_navigator::BtNavigator', 'bt_navigator')]
+        remappings = [('tf', '/tf'), ('tf_static', '/tf_static'), ('cmd_vel', 'nav/cmd_vel')]
+        if os.environ.get('ROS_SECURITY_ENABLE', '').lower() == 'true':
+            # With SROS 2, endpoints of one participant never matched each other, so the servers stay separate.
+            actions += [Node(package=package, executable=name, namespace=namespace, output='screen',
+                             parameters=[str(path)], remappings=remappings) for package, _, name in servers]
+        else:
+            # bt_navigator creates new action clients whenever a goal selects another tree. Between processes the
+            # server sometimes never discovered such a client, and every result was lost from then on (Gazebo w18,
+            # w23). One process shares one DDS participant, which matches its own endpoints without discovery.
+            # Container arguments reach only the nodes that the servers create themselves, such as the costmaps.
+            actions.append(ComposableNodeContainer(
+                package='rclcpp_components', executable='component_container_isolated',
+                name='nav2_container', namespace=namespace, output='screen', parameters=[str(path)],
+                remappings=remappings,
+                composable_node_descriptions=[
+                    ComposableNode(package=package, plugin=plugin, name=name, namespace=namespace,
+                                   parameters=[data[namespace][name]['ros__parameters']], remappings=remappings)
+                    for package, plugin, name in servers]))
         actions.append(Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
             name='lifecycle_manager_navigation', namespace=namespace, output='screen',
             parameters=[{'use_sim_time': True, 'autostart': autostart,

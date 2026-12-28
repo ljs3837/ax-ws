@@ -19,13 +19,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import export_d2_eta_samples as export  # noqa: E402
 from ax_fleet_manager import group_model as gm  # noqa: E402
 from ax_fleet_manager.dev_fixtures import make_assignment, make_spec  # noqa: E402
-from ax_fleet_manager.group_events import AssignRoles, StartTask, Tick  # noqa: E402
+from ax_fleet_manager.group_events import AssignRoles, RouteStaging, StartTask, Tick  # noqa: E402
 from ax_fleet_manager.group_machine import EngineLimits  # noqa: E402
 from ax_fleet_manager.ports import MockLocalTaskPort, MockNavigationPort  # noqa: E402
 from ax_fleet_manager.runtime import GroupRuntime  # noqa: E402
 from ax_fleet_manager.task_store import (  # noqa: E402
     ETA_SAMPLE_FIELDS, RECEIPT_DDL, V1_DDL, V3_DDL, StoreCorrupt, StoreError, TaskStore,
-    state_to_dict,
+    eta_sample, state_from_dict, state_to_dict,
 )
 from test_d2_group_machine import Flow, run_until  # noqa: E402
 from test_d2_inventory import FailingConnection  # noqa: E402
@@ -152,6 +152,25 @@ def test_schema_table_mismatch_rejected(tmp_path, case):
 
     with pytest.raises(StoreCorrupt):
         TaskStore(path)
+
+
+# 통로·정차 준비 이동이 있으면 소요 시간은 마지막 목표 전송이 아니라 준비 시작부터 잰다(재시작 뒤에도 유지)
+def test_duration_includes_the_staging_drive():
+    class StagedFlow(Flow):
+        def send(self, intent):
+            if '_nav_' in intent.step_key:
+                self.apply(RouteStaging(intent.execution['execution_id']))
+                self.wait(5.0)
+            return super().send(intent)
+
+    flow = StagedFlow()
+    run_until(flow, 'src_nav')
+    for state in (flow.state, state_from_dict(json.loads(json.dumps(state_to_dict(flow.state))))):
+        run = state.steps['src_nav_manipulator']
+        row = eta_sample(state, gm.step_by_key(flow.spec, run.step_key), run)
+        assert row['duration_s'] == pytest.approx(run.finished_boottime_s - run.staging_boottime_s)
+        assert row['duration_sim_s'] - (run.finished_sim_s - run.sent_sim_s) == pytest.approx(5.0)
+        assert row['sent_sim_s'] == run.sent_sim_s
 
 
 # 정상 흐름: 주행 4단계 표본, 결측 열 NULL, 시각·적재 상태

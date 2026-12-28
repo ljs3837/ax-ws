@@ -235,6 +235,9 @@ def eta_sample(state, plan_step, run):
         carrying = 0
 
     sent_b, sent_s = _known(run.sent_boottime_s), _known(run.sent_sim_s)
+    # 소요 시간은 준비 이동(출차·통로 통과·정렬)부터 잰다. sent_*만 쓰면 마지막 접근 구간만 남는다
+    start_b = _known(run.staging_boottime_s) if run.staging_boottime_s >= 0.0 else sent_b
+    start_s = _known(run.staging_sim_s) if run.staging_boottime_s >= 0.0 else sent_s
     done_b, done_s = _known(run.finished_boottime_s), _known(run.finished_sim_s)
 
     return {
@@ -264,8 +267,8 @@ def eta_sample(state, plan_step, run):
         'accepted_sim_s': _known(run.accepted_sim_s),
         'finished_boottime_s': done_b,
         'finished_sim_s': done_s,
-        'duration_s': _span(sent_b, done_b),
-        'duration_sim_s': _span(sent_s, done_s),
+        'duration_s': _span(start_b, done_b),
+        'duration_sim_s': _span(start_s, done_s),
         'path_length_m': None,
         'turn_count': None,
         'corridor_wait_s': run.corridor_wait_s,

@@ -10,11 +10,13 @@ from ax_interfaces.msg import (
     ActuationState, CorridorObservation, CorridorObservationList, CorridorState,
     CorridorStateList, GroupTaskList, SafetyState, StateMeta,
 )
+from builtin_interfaces.msg import Time
 from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import JointState
 
 import sys
@@ -78,9 +80,15 @@ class A4StopConfirmationRosTest(unittest.TestCase):
             env=os.environ.copy())
         # /mnt/d의 WSL 실행 파일 기동·DDS discovery 지연을 허용하되 무한 대기는 금지한다.
         deadline = time.monotonic() + 8.0
-        while time.monotonic() < deadline and self.safety_pub.get_subscription_count() == 0:
+        inputs = (self.safety_pub, self.odom_pub, self.joint_pub)
+        before = len(self.states)
+
+        def connected():
+            return len(self.states) > before and all(pub.get_subscription_count() for pub in inputs)
+
+        while time.monotonic() < deadline and not connected():
             self.executor.spin_once(timeout_sec=0.05)
-        self.assertGreater(self.safety_pub.get_subscription_count(), 0)
+        self.assertTrue(connected(), 'the gate did not connect every topic that the test uses')
 
     def cleanup(self):
         if getattr(self, 'process', None) is not None:
@@ -197,6 +205,47 @@ class A4StopConfirmationRosTest(unittest.TestCase):
                                 for state in self.states[before:]))
             self.assertFalse(self.states[-1].drive_allowed)
             self.assertFalse(self.states[-1].arm_allowed)
+
+    def test_safety_refresh_ahead_of_clock_keeps_only_the_unexpired_permission(self):
+        self.process.terminate()
+        self.process.wait(timeout=3)
+        clock_pub = self.node.create_publisher(Clock, '/clock', 10)
+        self.start_gate('use_sim_time:=true', 'enable_simulation_drive:=true', 'arm_operation_verified:=true')
+
+        def feed(seconds, clock, ahead_ms=0, **changes):
+            before, deadline = len(self.states), time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                stamp = Time(sec=clock // 1000, nanosec=clock % 1000 * 1_000_000)
+                clock_pub.publish(Clock(clock=stamp))
+                self.publish_feedback(odom_stamp=stamp, safety=False)
+                self.revision = getattr(self, 'revision', 0) + 1
+                early = clock + ahead_ms
+                message = SafetyState(robot_id=ROBOT, level=SafetyState.CLEAR, sensor_valid=True,
+                                      allow_rotate=True, max_linear_speed=.67, max_angular_speed=.5)
+                message.meta.header.stamp = Time(sec=early // 1000, nanosec=early % 1000 * 1_000_000)
+                message.meta.schema_version, message.meta.valid = 1, True
+                message.meta.source_id, message.meta.source_session_id = 'b4', 'session'
+                message.meta.revision = self.revision
+                for name, value in changes.items():
+                    setattr(message, name, value)
+                self.safety_pub.publish(message)
+                self.executor.spin_once(timeout_sec=.01)
+                clock += 5
+            return clock, [state.arm_allowed for state in self.states[before:]]
+
+        clock, _ = feed(1.5, 10_000)
+        clock, allowed = feed(1., clock)
+        self.assertTrue(allowed and all(allowed))
+        # Every refresh is 20 ms ahead of the clock that the gate has seen.
+        clock, allowed = feed(1., clock, ahead_ms=20)
+        self.assertTrue(allowed and all(allowed))
+        # A stop applies although it is ahead, and so does a refresh too far ahead to wait for.
+        clock, allowed = feed(.5, clock, ahead_ms=20, level=SafetyState.STOP_REQUIRED)
+        self.assertFalse(allowed[-1])
+        clock, allowed = feed(.5, clock)
+        self.assertTrue(allowed[-1])
+        _, allowed = feed(.5, clock, ahead_ms=200)
+        self.assertFalse(allowed[-1])
 
     def test_live_corridor_permit_reaches_the_drive_output_and_expires(self):
         self.process.terminate()

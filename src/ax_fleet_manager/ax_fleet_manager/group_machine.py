@@ -711,6 +711,8 @@ def _dispatch_event(ctx, event):
             ctx.reason('ROUTE_STAGING_MISMATCH')
         else:
             run.status = 'STAGING'
+            run.staging_boottime_s = ctx.now.boottime_s
+            run.staging_sim_s = ctx.now.sim_time_s
 
     elif isinstance(event, DispatchReserved):
         run = _step_by_execution(s, event.execution_id)

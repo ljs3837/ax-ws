@@ -198,7 +198,7 @@ ETA 학습·모델·관제는 하지 않는다(W7 ETA XGBoost 몫, 설계 4.4·1
 | `object_state` | `INV_*` 정수 | 결과 판정 시점의 D2 그룹 물체 상태 |
 | `carrying_object` | 1·0·NULL | 그 로봇이 물체를 들거나 싣고 있으면 1. 물체 상태 `UNKNOWN`·`LOST`면 NULL |
 | `sent_*`·`accepted_*`·`finished_*` | s | `_boottime_s`는 D2 프로세스 CLOCK_BOOTTIME, `_sim_s`는 ROS sim time. 모르면 NULL |
-| `duration_s`·`duration_sim_s` | s | 전송 예약 → 결과(boottime 차·sim 차). 한쪽 시각이 없으면 NULL |
+| `duration_s`·`duration_sim_s` | s | 준비 이동(출차·통로 통과·정렬) 시작 → 결과, 준비 이동이 없으면 전송 예약 → 결과(boottime 차·sim 차). 한쪽 시각이 없으면 NULL |
 | `corridor_wait_s` | s | D3 통로 입구 대기부터 허가까지 경과한 sim 시간. 해당 경로를 쓰지 않거나 연속된 시계 근거가 없으면 NULL |
 | `path_length_m`·`turn_count`·`obstacle_density` | m·회·(미정) | 입력 원천을 연결하기 전까지 NULL |
 

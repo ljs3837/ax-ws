@@ -330,6 +330,20 @@ def start_agents(output, robots, store, process, model, runtime):
           for value in ('-r', f'/ax/fleet/agent/{suffix}:={agent}/{suffix}')))
 
 
+STAGGERED_START = '''#!/bin/bash
+datagrams() { awk '/^Udp: [0-9]/ {print $2}' /proc/net/snmp; }
+(
+  flock 9
+  sleep 2
+  for _ in $(seq 20); do
+    before=$(datagrams); sleep 1
+    [ $(($(datagrams) - before)) -lt 20000 ] && break
+  done
+) 9>>"$0.lock"
+exec "$@"
+'''
+
+
 class IntakeDesk:
     """Offer each task that D2 queued itself to a free robot pair, and register the return trips."""
 
@@ -360,8 +374,13 @@ class IntakeDesk:
             if task_id in self.known:
                 continue
             busy = {self.known[other]['robots'] for other in active if other in self.known}
-            pair = self.carried_by.get(box) or next((pair for pair in self.pairs if pair not in busy), None)
-            if pair is None or pair in busy or box not in poses:
+            if box not in poses:
+                continue
+            # The nearest free pair, so that two pairs do not cross on their way to the shelves.
+            pair = self.carried_by.get(box) or min(
+                (pair for pair in self.pairs if pair not in busy), default=None,
+                key=lambda pair: sum(math.dist(poses[robot][0][:2], poses[box][0][:2]) for robot in pair))
+            if pair is None or pair in busy:
                 continue
             self.carried_by[box] = pair
             trial = dict(task_id=task_id, object_id=box, robots=pair, shelves=self.files['shelves'], task_progress=[],
@@ -528,17 +547,27 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse
                           'AX_SIM_LOW_LOAD_PROFILE', 'AX_SIM_PHYSICS_STEP_MS', 'AX_SIM_CLOCK_MAX_HZ',
                           'AX_SIM_CAMERA_WIDTH', 'AX_SIM_CAMERA_RATE_HZ', 'AX_SIM_LIDAR_RATE_HZ',
                           'AX_SIM_LAZY_CAMERAS', 'GALLIUM_DRIVER') if key in os.environ})
-    processes = {}
+    processes, prefix = {}, ()
+    if agent:
+        # Every signed participant authenticates with all others. Eight nodes that started together flooded the
+        # receive buffers (580,000 lost packets), and some of them never found each other. Start them one by one,
+        # each after the discovery traffic of the previous one has faded.
+        stagger = output / 'stagger.sh'
+        stagger.write_text(STAGGERED_START, encoding='utf-8')
+        stagger.chmod(0o755)
+        prefix = '--launch-prefix', str(stagger)
 
     def process(label, *command):
         stream = stack.enter_context((output / f'{label}.log').open('w'))
+        if prefix and label not in ('gazebo', 'model'):
+            command = prefix[1], *command
         runner = subprocess.Popen(command, stdout=stream, stderr=stream, start_new_session=True)
         stack.callback(stop_group, runner)
         processes[label] = runner
         return runner
 
     def launch(label, *args):
-        return process(label, 'ros2', 'launch', *args)
+        return process(label, 'ros2', 'launch', *(prefix if label != 'gazebo' else ()), *args)
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as address:
         address.bind(('127.0.0.1', 0))
@@ -551,7 +580,8 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse
         os.environ.update(ROS_SECURITY_KEYSTORE=str(output / 'security/keystore'), ROS_SECURITY_ENABLE='true',
                           ROS_SECURITY_STRATEGY='Enforce', ROS_SECURITY_ENCLAVE_OVERRIDE='/ax/gazebo_plant')
     else:
-        discovery = process('discovery', 'fast-discovery-server', '-i', '0', '-l', '127.0.0.1', '-p', str(port))
+        discovery = process('discovery', 'fast-discovery-server', '-i', '0', '-l', '127.0.0.1', '-p', str(port),
+                            '-x', str(ROOT / 'src/ax_description/config/fastdds_discovery_server.xml'))
         time.sleep(.7)
         if discovery.poll() is not None:
             raise RuntimeError('DDS start failed')
@@ -616,6 +646,8 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse
                 lambda data, k=label, r=robot: latest[r].update({k: data}), qos)
         node.create_subscription(Costmap, f'/ax/{robot}/local_costmap/costmap_raw',
             lambda data, r=robot: latest[r].update(costmap=data), qos_profile_sensor_data)
+        node.create_subscription(Costmap, f'/ax/{robot}/global_costmap/costmap_raw',
+            lambda data, r=robot: latest[r].update(global_costmap=data), qos_profile_sensor_data)
         node.create_subscription(NavigationPath, f'/ax/{robot}/plan',
             lambda data, r=robot: latest[r].update(path=data), qos_profile_sensor_data)
         for label, suffix in (('nav_cmd', 'nav/cmd_vel'), ('wheel_cmd', 'diff_drive_controller/cmd_vel')):
@@ -629,7 +661,8 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse
     node.create_subscription(GroupTaskList, TASK_TOPIC, lambda msg: task_state.update(data=msg), STATE)
 
     def wait(label, predicate, seconds=30):
-        end = time.monotonic() + seconds
+        # Signed nodes start one by one, so their startup takes longer.
+        end = time.monotonic() + seconds * (3 if prefix else 1)
         while time.monotonic() < end:
             rclpy.spin_once(node, timeout_sec=.035)
             if predicate():
@@ -819,7 +852,8 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse
         with sqlite3.connect(store.as_uri() + '?mode=ro', uri=True) as db:
             exists = all(db.execute('SELECT 1 FROM tasks WHERE task_id = ?', (trial['task_id'],)).fetchone()
                          for trial in trials)
-        if not exists and '[ERROR] [d2_dev_live-' in (output / 'd2.log').read_text(encoding='utf-8'):
+        if not exists and any(line.startswith('[ERROR] [') and 'd2_dev_live' in line
+                              for line in (output / 'd2.log').read_text(encoding='utf-8').splitlines()):
             raise RuntimeError('D2 failed during startup. See d2.log.')
         return bool(exists)
 
@@ -901,6 +935,12 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse
                 trace[robot] = dict(reason=risk.reason_code, allow_rotate=risk.allow_rotate,
                     blocks=list(act.block_reasons), actual_motion=[act.linear_speed, act.angular_speed],
                     xyz=poses[robot][0].tolist(), yaw=poses[robot][1].as_euler('xyz')[2])
+                for key, frame in (('map_estimate', 'map'), ('odom_estimate', robot + '/odom')):
+                    estimate = lookup(frame, robot + '/base_link')
+                    if estimate:
+                        q = estimate.rotation
+                        trace[robot][key] = [estimate.translation.x, estimate.translation.y,
+                                             2 * math.atan2(q.z, q.w)]
                 for side in ('front', 'rear'):
                     if side in values:
                         trace[robot][side] = minimum_sector(values[side], 0., math.radians(30))
@@ -932,11 +972,13 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse
         dump(output / 'arm_feedback.json', list(arm_feedback))
         dump(output / 'arm_controller_status.json', arm_status)
         for robot, data in latest.items():
-            if 'costmap' in data:
-                costmap = data['costmap']
+            for key, label in (('costmap', 'costmap'), ('global_costmap', 'global-costmap')):
+                if key not in data:
+                    continue
+                costmap = data[key]
                 metadata = costmap.metadata
                 pos = metadata.origin.position
-                dump(output / f'{robot}-costmap.json', dict(
+                dump(output / f'{robot}-{label}.json', dict(
                     frame=costmap.header.frame_id, resolution=metadata.resolution, x=pos.x, y=pos.y,
                     width=metadata.size_x, height=metadata.size_y, costs=list(costmap.data)))
             if 'path' in data:

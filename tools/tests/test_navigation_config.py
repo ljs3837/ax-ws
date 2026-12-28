@@ -93,7 +93,10 @@ class NavigationConfig(unittest.TestCase):
         destination = ET.parse(ROOT/'src/ax_navigation/config/navigate_wait_destination.xml')
         self.assertEqual(destination.find('include').get('path'), 'navigate_wait.xml')
         self.assertIsNotNone(destination.find('.//WaitingApproachPose'))
-        final_approach = destination.find('.//BehaviorTree/Sequence/Fallback')
+        before, final_approach = destination.findall('.//BehaviorTree/Sequence/Fallback')
+        # The point before the goal may stall too, because the leg from it is judged at the goal.
+        self.assertEqual(before.find('ScriptCondition').get('code'), 'approach_follow_error == 105')
+        self.assertEqual(before.find('SubTree').get('goal'), '{approach}')
         final_goal = final_approach.find('SubTree').get('goal_checker')
         self.assertEqual(final_approach.find('ScriptCondition').get('code'), 'initial_follow_error == 105')
         # A stalled approach is still judged by the stationary pose check.

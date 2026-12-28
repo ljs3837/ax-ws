@@ -9,7 +9,8 @@ from ax_corridor_manager.policy import load_policy
 from ax_environment.regions import parse_regions
 from tf2_ros import Buffer, TransformListener
 
-from .execution_ids import CORRIDOR_APPROACH_SUFFIX, CORRIDOR_CROSSING_SUFFIX, CORRIDOR_LINE_UP_SUFFIX
+from .execution_ids import (CORRIDOR_APPROACH_SUFFIX, CORRIDOR_CROSSING_SUFFIX, CORRIDOR_LINE_UP_SUFFIX,
+                            CORRIDOR_SETTLE_SUFFIX)
 from .ports import PortError
 
 
@@ -17,8 +18,11 @@ ORIGIN_OBSERVATION_LIMIT_S = 2.0
 # Turning at the entrance smears the walls in the costmap, and Nav2 then plans through another corridor.
 ENTRY_HEADING_LIMIT_RAD = .15
 # A robot that turns toward the corridor inside the 1.5 m approach zone counts as approaching without a grant,
-# and A4 stops it mid-turn. AX_1's corners reach 1.02 m, so it turns with its centre 2.8 m from the corridor.
-LINE_UP_DISTANCE_M = 2.8
+# and A4 stops it mid-turn. AX_1's corners reach 1.02 m, which leaves .53 m for the arrival tolerance and
+# the pose uncertainty when the goal is 3.05 m from the corridor (.28 m was not enough in one Gazebo run).
+LINE_UP_DISTANCE_M = 3.05
+# A docking line that starts closer than this to the exit is entered under the same grant.
+SETTLE_DISTANCE_M = 2.8
 LINE_UP_SIDE_LIMIT_M = .30
 
 
@@ -46,6 +50,7 @@ class CorridorRouter:
             raise ValueError('D2 requires shared west and east warehouse boundaries')
         self.west, self.east = exits.pop()
         self.node = node
+        self.entrances = {}
         self.buffer = Buffer()
         self.listener = TransformListener(self.buffer, node)
 
@@ -55,7 +60,7 @@ class CorridorRouter:
 
     def select(self, origin_x, target_x, target_id):
         """Select by crossing direction or by a registered emergency destination."""
-        sides = [self._side(x) for x in (origin_x, target_x)]
+        sides = [self.side(x) for x in (origin_x, target_x)]
         if None in sides:
             raise PortError('D3_ROUTE_SIDE_UNAVAILABLE', uncertain=False)
         entry, exit_side = sides
@@ -64,27 +69,27 @@ class CorridorRouter:
         rule = 'emergency' if target_id in self.emergency_destinations else entry
         return self.by_entrance[rule], entry
 
-    def _side(self, x):
+    def side(self, x):
         if x is None or not math.isfinite(x) or self.west <= x <= self.east:
             return None
         return 'west' if x < self.west else 'east'
 
-    def prepare(self, navigation, intent, pose):
-        """Build a passage only for a goal across the warehouse boundary."""
+    def prepare(self, navigation, intent, pose, lane=None):
+        """Build a passage only for a goal across the warehouse boundary; lane is where a docking line starts."""
         origin = self.robot_x(navigation.robot)
-        if self._side(pose['x']) is None:
+        if self.side(pose['x']) is None:
             raise PortError('D3_ROUTE_SIDE_UNAVAILABLE', uncertain=False)
-        if self._side(origin) is None:
-            return AwaitRouteOrigin(self, navigation, intent, pose)
-        return self._prepare_from(origin, navigation, intent, pose)
+        if self.side(origin) is None:
+            return AwaitRouteOrigin(self, navigation, intent, pose, lane)
+        return self._prepare_from(origin, navigation, intent, pose, lane)
 
-    def _prepare_from(self, origin, navigation, intent, pose):
+    def _prepare_from(self, origin, navigation, intent, pose, lane=None):
         choice = self.select(origin, pose['x'], intent.args['location_id'])
         if choice is None:
             return None
         corridor, side = choice
         return RoutePreparation(self.node, navigation, self.regions, self.bounds[corridor],
-                                corridor, side, intent.execution, self.buffer)
+                                corridor, side, intent.execution, self.buffer, lane)
 
     def close(self):
         """Detach the fleet pose listener."""
@@ -94,8 +99,9 @@ class CorridorRouter:
 class AwaitRouteOrigin:
     """Wait briefly for a fresh warehouse-side observation before choosing a route."""
 
-    def __init__(self, router, navigation, intent, pose):
+    def __init__(self, router, navigation, intent, pose, lane=None):
         self.router, self.navigation, self.intent, self.pose = router, navigation, intent, pose
+        self.lane = lane
         self.deadline = boottime() + ORIGIN_OBSERVATION_LIMIT_S
         self.route = None
         self.failure = ''
@@ -103,6 +109,10 @@ class AwaitRouteOrigin:
     @property
     def corridor_wait_s(self):
         return self.route.corridor_wait_s if self.route is not None else None
+
+    @property
+    def entered(self):
+        return self.route is not None and self.route.entered
 
     def advance(self):
         if self.route is not None:
@@ -113,9 +123,9 @@ class AwaitRouteOrigin:
             self.failure = self.failure or 'D3_ROUTE_SIDE_UNAVAILABLE'
             return 'failed'
         origin = self.router.robot_x(self.navigation.robot)
-        if self.router._side(origin) is None:
+        if self.router.side(origin) is None:
             return 'waiting_for_origin'
-        self.route = self.router._prepare_from(origin, self.navigation, self.intent, self.pose)
+        self.route = self.router._prepare_from(origin, self.navigation, self.intent, self.pose, self.lane)
         return 'ready' if self.route is None else 'approaching'
 
     def abort(self, reason):
@@ -136,7 +146,8 @@ class AwaitRouteOrigin:
 class RoutePreparation:
     """Approach, stop, cross under D3 authority and leave the final goal to D2."""
 
-    def __init__(self, node, navigation, regions, bounds, corridor, side, execution, tf_buffer):
+    def __init__(self, node, navigation, regions, bounds, corridor, side, execution, tf_buffer,
+                 lane=None):
         """Bind independent D1 approach and crossing legs to one D2 assignment."""
         self.navigation = navigation
         self.buffer = tf_buffer
@@ -145,12 +156,16 @@ class RoutePreparation:
                            for key in ('assignment_id', 'assignment_generation')}
         self.line_up_id = execution['execution_id'] + CORRIDOR_LINE_UP_SUFFIX
         self.approach_id = execution['execution_id'] + CORRIDOR_APPROACH_SUFFIX
+        west, south, east, north = bounds
+        # Turning into a docking lane this close to the exit faces the corridor again, so the grant is kept for it.
+        beyond = None if lane is None else (lane['x'] - east if side == 'west' else west - lane['x'])
+        settle = ((execution['execution_id'] + CORRIDOR_SETTLE_SUFFIX, lane)
+                  if beyond is not None and beyond < SETTLE_DISTANCE_M else None)
         self.crossing = CorridorCrossing(
             node, navigation, regions, corridor, side,
             execution_id=execution['execution_id'] + CORRIDOR_CROSSING_SUFFIX,
-            **self.assignment, timeout_s=360.0, tf_buffer=tf_buffer,
+            **self.assignment, timeout_s=360.0, tf_buffer=tf_buffer, settle=settle,
         )
-        west, south, east, north = bounds
         x, yaw = (west - 1.8, 0.0) if side == 'west' else (east + 1.8, math.pi)
         self.approach = {'x': x, 'y': (south + north) / 2, 'yaw': yaw}
         line_up_x = west - LINE_UP_DISTANCE_M if side == 'west' else east + LINE_UP_DISTANCE_M
@@ -166,6 +181,11 @@ class RoutePreparation:
         self.entry_last_ns = None
         self.entry_clock_valid = True
         self.corridor_wait_s = None
+
+    @property
+    def entered(self):
+        """B3 has seen the robot inside the corridor."""
+        return self.crossing.entered
 
     def abort(self, reason):
         """Stop the preparation without sending the final destination goal."""

@@ -115,10 +115,30 @@ public:
               meta.revision != 0 && std::isfinite(stamp) && stamp > 0.0;
           if (!identity_ok) return;
           if (retired_safety_sessions_.count(meta.source_session_id) != 0) return;
+          const double sim_now = now().seconds();
+          promote_safety(sim_now);
           if (got_safety_ && meta.source_session_id != safety_session_)
             retired_safety_sessions_.insert(safety_session_);
           if (got_safety_ && meta.source_session_id == safety_session_ &&
               (meta.revision < safety_revision_ || stamp < safety_stamp_)) return;
+          // B4 can stamp a message with a /clock tick that this node has not processed yet. As in the protected
+          // arm server, only a refresh that is otherwise identical waits for that tick, and the previous
+          // observation keeps its own expiry until then. Any other content, a stop included, applies at once.
+          if (got_safety_ && m->level < SafetyState::STOP_REQUIRED &&
+              stamp > sim_now && stamp - sim_now <= kMaxSafetyClockLeadS) {
+            auto comparable = *m;
+            comparable.meta.header.stamp = safety_.meta.header.stamp;
+            comparable.meta.revision = safety_revision_;
+            if (comparable == safety_) {
+              // Keep the first one: replacing it on every refresh could postpone the promotion forever.
+              if (!pending_safety_) {
+                pending_safety_ = m;
+                pending_safety_received_ = boottime();
+              }
+              return;
+            }
+          }
+          pending_safety_.reset();
           safety_ = *m;
           safety_session_ = meta.source_session_id;
           safety_revision_ = meta.revision;
@@ -156,6 +176,7 @@ private:
   // - 미래 stamp(현재 ROS 시각보다 뒤)는 허용하지 않는다(정지 근거·신선도 모두).
   // - /clock 정체 3.0 s(벽시계): 계약 D-09 "/clock이 3 s 진행하지 않으면 PAUSED".
   static constexpr double kFeedbackTtlS = 0.3;
+  static constexpr double kMaxSafetyClockLeadS = 0.05;  // 보호 팔 서버와 같은 상한
   static constexpr double kClockPauseS = 3.0;
   static constexpr double kFleetStateTtlS = 3.0;
   static constexpr double kFleetObservationTtlS = 1.0;
@@ -293,6 +314,16 @@ private:
       if (!std::isfinite(actual) || std::abs(actual-joint_positions_[i]) > pose_tolerance_) return false;
     }
     return true;
+  }
+
+  // 기다리던 B4 갱신의 시각에 /clock이 도달하면 현재 관측으로 바꾼다. 수신 시각은 실제 수신한 때를 쓴다.
+  void promote_safety(double sim_now) {
+    if (!pending_safety_ || stamp_seconds(pending_safety_->meta.header.stamp) > sim_now) return;
+    safety_ = *pending_safety_;
+    safety_revision_ = safety_.meta.revision;
+    safety_stamp_ = stamp_seconds(safety_.meta.header.stamp);
+    received_safety_ = pending_safety_received_;
+    pending_safety_.reset();
   }
 
   // 각 입력 메시지를 순수 게이트 함수가 사용할 최소한의 안전 입력으로 변환한다.
@@ -590,6 +621,7 @@ private:
 
   void tick() {
     // 명령·안전·상태의 신선도를 주기적으로 다시 확인해 통신이 끊기면 정지한다.
+    promote_safety(now().seconds());
     auto gate = gates();
     bool cmd_fresh = got_cmd_ && elapsed(received_cmd_) <= 0.2;
 
@@ -640,6 +672,11 @@ private:
                       gate.handoff_gate_valid && !gate.stop_required;
     m.arm_allowed = arm_approved_ && clock_ok && gate.enabled && gate.state_fresh &&
                     gate.safety_fresh && !gate.stop_required; // 이후 A3 lease 검사는 팔 서버 책임
+    if (last_arm_allowed_ && !m.arm_allowed)
+      RCLCPP_WARN(get_logger(), "Arm permission withdrawn: %s; ages safety=%.3f odom=%.3f joints=%.3f s, "
+                  "safety stamp %.3f s behind /clock", gate_block_detail(gate, clock_ok).c_str(),
+                  elapsed(received_safety_), elapsed(received_odom_), elapsed(received_joints_), t_now - safety_stamp_);
+    last_arm_allowed_ = m.arm_allowed;
 
     m.state = ActuationState::UNKNOWN;
     // 진단 스냅샷용(판정에는 아래 블록 안의 값만 쓴다)
@@ -785,6 +822,9 @@ private:
   rclcpp::Publisher<TwistStamped>::SharedPtr pub_cmd_;
   rclcpp::Publisher<ActuationState>::SharedPtr pub_state_;
   rclcpp::Subscription<SafetyState>::SharedPtr sub_safety_;
+  SafetyState::SharedPtr pending_safety_;
+  double pending_safety_received_{0.0};
+  bool last_arm_allowed_{false};
   rclcpp::Subscription<Odometry>::SharedPtr sub_odom_;
   rclcpp::Subscription<JointState>::SharedPtr sub_joints_;
   rclcpp::Subscription<TwistStamped>::SharedPtr sub_cmd_;

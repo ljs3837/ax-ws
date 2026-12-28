@@ -144,3 +144,47 @@ def test_the_robot_turns_toward_the_corridor_outside_its_approach_zone(router):
                                      map_revision=3, position_valid=True, outline_complete=True, age_s=0.,
                                      uncertainty_m=.05)
                 assert {row.state for row in seen.values()} == {'OUTSIDE'}
+
+def test_a_stop_beside_the_exit_is_lined_up_before_the_corridor_is_released(router):
+    from types import SimpleNamespace as Row
+
+    from ax_corridor_manager import crossing as d3
+    from ax_fleet_manager import corridor_routing
+    from ax_fleet_manager.station_docking import align_pose
+    from ax_interfaces.msg import CorridorObservation as Seen
+
+    fixture = json.loads((ROOT / 'src/ax_fleet_manager/config/dev_live.json').read_text(encoding='utf-8'))
+    stops = parse_catalog(fixture['catalog']).get('station_src')['stop_poses']
+    execution = dict(execution_id='run', assignment_id='a', assignment_generation=1)
+    settled = {}
+    for role, stop in stops.items():
+        with patch.object(corridor_routing, 'CorridorCrossing') as made:
+            corridor_routing.RoutePreparation(Row(get_clock=lambda: None), Row(robot='robot_1'), router.regions,
+                                              router.bounds['corridor_1'], 'corridor_1', 'east', execution, None,
+                                              align_pose(stop))
+        settled[role] = made.call_args.kwargs['settle']
+    assert settled['TRANSPORTER'] is None and settled['MANIPULATOR'][0] == 'run:d3-settle'
+
+    sent, rows, stopped = [], {'run:d3-crossing': dict(state='ARRIVED')}, dict(stopped_after_terminal=False)
+    leg = object.__new__(d3.CorridorCrossing)
+    leg.phase, leg.entered, leg.failure, leg.settle = 'driving', True, '', settled['MANIPULATOR']
+    leg.execution_id, leg.assignment_id, leg.assignment_generation = 'run:d3-crossing', 'a', 1
+    leg.navigation = Row(get_execution=rows.get, submit=lambda **goal: sent.append(goal),
+                         recovery_status=lambda _: stopped)
+    leg._owns = lambda states: True
+    leg._drive(Seen.OUTSIDE)
+    assert not sent and leg.phase == 'driving'
+    stopped['stopped_after_terminal'] = True
+    leg._drive(Seen.OUTSIDE)
+    assert [goal['execution_id'] for goal in sent] == ['run:d3-settle'] and leg.phase == 'driving'
+    rows['run:d3-settle'] = dict(state='ACTIVE')
+    leg._drive(Seen.APPROACHING)
+    assert leg.phase == 'driving'
+    rows['run:d3-settle']['state'] = 'ARRIVED'
+    leg._drive(Seen.OUTSIDE)
+    assert leg.phase == 'exit' and leg.execution_id == 'run:d3-settle'
+    canceled = []
+    rows['run:d3-settle']['state'], leg.navigation.cancel = 'ACTIVE', canceled.append
+    leg.phase, leg._owns = 'driving', lambda states: False
+    leg._drive(Seen.APPROACHING)
+    assert leg.phase == 'stopping' and canceled == ['run:d3-settle']

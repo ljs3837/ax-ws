@@ -530,6 +530,9 @@ class StepRun:
     finished_sim_s: float = -1.0
     result_provenance: str = ''
     corridor_wait_s: float | None = None
+    # 통로·정차 준비 이동을 시작한 시각(-1 = 준비 이동 없음). sent_*는 마지막 목표를 보낸 시각이다
+    staging_boottime_s: float = -1.0
+    staging_sim_s: float = -1.0
 
 
 @dataclass

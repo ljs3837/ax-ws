@@ -42,6 +42,7 @@ class Navigation:
 class Corridor:
     corridor_wait_s = 2.5
     failure = ''
+    entered = False
 
     def __init__(self):
         self.steps, self.aborted, self.closed = ['approaching', 'crossing', 'ready'], '', False
@@ -131,3 +132,24 @@ def test_exit_waits_until_the_lane_ahead_is_free():
     assert route.advance() == 'leaving' and route.waiting == 'EXIT_LANE_OCCUPIED' and not navigation.goals
     ahead.update(x=12.)
     assert route.advance() == 'leaving' and len(navigation.goals) == 1
+
+def test_the_next_robot_leaves_only_when_the_previous_one_is_inside_the_corridor():
+    entrances = {}
+    options = dict(side=lambda x: 'west' if x < 2.6 else 'east', entrances=entrances)
+    corridor = Corridor()
+    first, _ = make(dict(x=-3.15, y=-3.6, yaw=0.), corridor=corridor, **options)
+    second, navigation = make(dict(x=-3.15, y=-3.6, yaw=0.), corridor=Corridor(), **options)
+    second.navigation.robot = 'robot_2'
+    first.advance()
+    second._pose = first._pose
+    assert second.advance() == 'leaving' and second.waiting == 'ENTRANCE_OCCUPIED' and not navigation.goals
+    first.navigation.state, first.navigation.stopped = 'ARRIVED', True
+    first.advance(), first.advance()
+    assert entrances == {'west': 'robot_1'}
+    corridor.entered = True
+    first.advance()
+    second.advance()
+    assert entrances == {'west': 'robot_2'} and len(navigation.goals) == 1
+    same_side, navigation = make(dict(x=-3.15, y=-3.6, yaw=0.), target=dict(x=.77, y=-2.6, yaw=0.), **options)
+    same_side.advance()
+    assert len(navigation.goals) == 1 and entrances == {'west': 'robot_2'}

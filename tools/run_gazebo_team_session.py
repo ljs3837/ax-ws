@@ -233,7 +233,9 @@ def run(directory, launch_arguments, workflow=None, domain_id=None, middleware='
                 port = socket_probe.getsockname()[1]
             server_log = scope.enter_context((session_dir / 'discovery.log').open('w', encoding='utf-8'))
             discovery = subprocess.Popen(['fast-discovery-server', '-i', '0', '-l', '127.0.0.1',
-                                          '-p', str(port)], env=env, stdout=server_log,
+                                          '-p', str(port), '-x', str(REPOSITORY /
+                                          'src/ax_description/config/fastdds_discovery_server.xml')],
+                                         env=env, stdout=server_log,
                                          stderr=subprocess.STDOUT, start_new_session=True)
             scope.callback(finish, discovery)
             time.sleep(.3)

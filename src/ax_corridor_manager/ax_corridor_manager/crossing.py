@@ -161,6 +161,7 @@ class CorridorCrossing:
         assignment_generation,
         timeout_s=210.0,
         tf_buffer=None,
+        settle=None,
     ):
         """Use the same approved rev3 region catalog that B3 and D3 load."""
         if (
@@ -188,6 +189,9 @@ class CorridorCrossing:
             self.target = east + 2.1, (south + north) / 2, 0.0
         else:
             self.target = west - 2.1, (south + north) / 2, math.pi
+        # (execution ID, goal) driven after the passage and before the release,
+        # so the robot may face the corridor again while it lines up with a stop beside the exit.
+        self.settle = settle
         self.node, self.navigation = node, navigation
         self.corridor_id, self.robot = corridor_id, navigation.robot
         self.execution_id, self.assignment_id = execution_id, assignment_id
@@ -404,12 +408,28 @@ class CorridorCrossing:
                 self.navigation.cancel(self.execution_id)
             elif state in self.TERMINAL_NAV:
                 self.phase = 'failed'
+        elif state == 'ARRIVED' and self.entered and self.settle:
+            self._settle()
         elif state == 'ARRIVED' and self.entered:
             self.phase = 'exit'
             self._retry('')
         elif state in self.TERMINAL_NAV:
             self.failure = 'no B3 INSIDE evidence' if state == 'ARRIVED' else state
             self.phase = 'failed'
+
+    def _settle(self):
+        """Continue to the stop beside the exit under the same grant once the robot stopped."""
+        if not self.navigation.recovery_status(self.execution_id)['stopped_after_terminal']:
+            return
+        execution_id, goal = self.settle
+        try:
+            self.navigation.submit(execution_id=execution_id, assignment_id=self.assignment_id,
+                                   assignment_generation=self.assignment_generation,
+                                   precise_stop='destination', **goal)
+        except (RuntimeError, ValueError) as error:
+            self._fail(str(error))
+        else:
+            self.execution_id, self.settle = execution_id, None
 
     def _exit(self, position):
         ready = (

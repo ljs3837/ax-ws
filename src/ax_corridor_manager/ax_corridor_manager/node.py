@@ -45,7 +45,8 @@ def recent_robot_transform(buffer, robot, now_ns):
     except TransformException:
         return None
     sample = Time.from_msg(pose.header.stamp).nanoseconds
-    if math.isfinite(pose.transform.translation.x) and sample > 0 and 0 <= now_ns - sample < 1_000_000_000:
+    if (math.isfinite(pose.transform.translation.x) and sample > 0
+            and 0 <= now_ns - sample < 1_000_000_000):
         return pose.transform
     return None
 

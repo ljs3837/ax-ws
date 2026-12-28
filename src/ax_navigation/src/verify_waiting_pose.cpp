@@ -90,6 +90,7 @@ public:
       "amcl_pose", rclcpp::QoS(1).best_effort(), [this](Estimate::ConstSharedPtr msg) {
         estimate_ = msg;
         estimate_received_ = Steady::now();
+        ++estimates_;
       }, options);
     refresh_ = node_->create_client<Empty>("request_nomotion_update", rclcpp::ServicesQoS(), group_);
   }
@@ -113,6 +114,7 @@ public:
     deadline_ = Steady::now() + 12s;
     next_update_ = Steady::now();
     update_count_ = 0;
+    estimates_ = moved_ = 0;
     last_sample_stamp_ = 0;
     setOutput("needs_correction", false);
     return BT::NodeStatus::RUNNING;
@@ -130,12 +132,20 @@ public:
     }
     if (now >= deadline_ || ros_now < start_stamp_) {
       onHalted();
-      RCLCPP_WARN(node_->get_logger(), "Wait pose: %u fresh stationary scans before timeout", update_count_);
+      const auto lag = [ros_now](const auto & msg) {
+          return msg ? (ros_now - stamp(message_stamp(*msg))) * 1e-9 : -1.0;
+        };
+      RCLCPP_WARN(node_->get_logger(),
+        "Wait pose: %u fresh stationary scans before timeout (%u estimates, stop withdrawn %u times, "
+        "behind /clock: estimate %.3f s, stop %.3f s, health %.3f s, health state %d)",
+        update_count_, estimates_, moved_, lag(estimate_), lag(stop_), lag(localization_),
+        localization_ ? static_cast<int>(localization_->state) : -1);
       return failure("fresh stationary localization confirmation timed out");
     }
     if (!fresh_stop(now, ros_now)) {
       if (stop_ && stop_->state != Actuation::STOPPED) {
         onHalted();
+        moved_ += last_sample_stamp_ != 0;
         last_sample_stamp_ = 0;
         update_count_ = 0;
       }
@@ -209,6 +219,10 @@ private:
     return static_cast<int64_t>(time.sec) * 1000000000LL + time.nanosec;
   }
 
+  static const builtin_interfaces::msg::Time & message_stamp(const Estimate & msg) {return msg.header.stamp;}
+  template<typename Message>
+  static const builtin_interfaces::msg::Time & message_stamp(const Message & msg) {return msg.meta.header.stamp;}
+
   static bool fresh(const builtin_interfaces::msg::Time & sample, Steady::time_point received,
     int64_t ros_now, Steady::time_point now, std::chrono::nanoseconds lifetime)
   {
@@ -259,7 +273,7 @@ private:
   geometry_msgs::msg::Pose target_;
   int64_t start_stamp_{0}, last_sample_stamp_{0};
   std::optional<int64_t> request_id_;
-  unsigned int update_count_{0};
+  unsigned int update_count_{0}, estimates_{0}, moved_{0};
 };
 // Isolated parallel-deck transfer. Check the same straight segment in the
 // global costmap and track it in local odometry without grid-cell zigzags.

@@ -88,7 +88,8 @@ def make_policy(robots, include_plant=False):
         services = robot_topics + ['/ax/dev/d2/*', '/ax/fleet/corridor/*', '/map_server/*',
                                   '/corridor_manager/*', '/d4_assignment_checks/*']
         startup_nodes = ('ax_localization_preflight', 'ax_localization_merge_preflight',
-                         'ax_operations_console', 'ax_team_nav2_startup', 'ros_gz_bridge', 'ros_gz_sim',
+                         'ax_operations_console', 'ax_sim_clock_bridge', 'ax_team_nav2_startup',
+                         'ros_gz_bridge', 'ros_gz_sim',
                          'd2_dev_live', 'd2_group_dev_publisher', 'd2_gazebo_receipt', 'd2_dev_intake',
                          'd2_c2_receipt', 'd4_a3_status_input', 'launch_ros_*',
                          'issue125_transport_coordinator', 'k0_independent_observer')

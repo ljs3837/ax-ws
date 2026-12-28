@@ -123,13 +123,15 @@ class D1NavigationPort:
                 raise PortError('WAIT_GOAL_UNAVAILABLE', uncertain=False) from error
             pose = dict(x=x, y=y, yaw=yaw)
         if self._docks(intent):
-            from .station_docking import StationRoute
+            from .station_docking import StationRoute, align_pose
 
             stops = [(role, stop) for info in self.catalog.locations.values() if self._side_by_side(info)
                      for role, stop in info['stop_poses'].items()]
+            lane = align_pose(pose)
             return StationRoute(self.corridor_router.buffer, self.corridor_router.node.get_clock(), client, intent,
-                                pose, stops, lambda: self.corridor_router.prepare(client, intent, pose),
-                                robots=tuple(self.clients))
+                                pose, stops, lambda: self.corridor_router.prepare(client, intent, pose, lane),
+                                robots=tuple(self.clients), side=self.corridor_router.side,
+                                entrances=self.corridor_router.entrances)
         return self.corridor_router.prepare(client, intent, pose)
 
     # 받침대와 짝 로봇 사이에 곧게 들어가야 하는 작업대인지

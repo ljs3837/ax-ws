@@ -23,6 +23,12 @@ def relative(pose, target):
     return dx * c + dy * s, dy * c - dx * s, math.remainder(target['yaw'] - pose['yaw'], 2 * math.pi)
 
 
+def align_pose(target):
+    """Where the straight line into a stop begins."""
+    return dict(x=target['x'] - ALIGN_DISTANCE_M * math.cos(target['yaw']),
+                y=target['y'] - ALIGN_DISTANCE_M * math.sin(target['yaw']), yaw=target['yaw'])
+
+
 def lined_up(pose, target):
     """The direct segment can be driven from here without another manoeuvre."""
     ahead, side, angle = relative(pose, target)
@@ -33,11 +39,14 @@ class StationRoute:
     """Leave the present stop, use the corridor route if there is one, then line up with the next stop."""
 
     def __init__(self, buffer, clock, navigation, intent, target, stops, corridor_route,
-                 *, robots=()):
+                 *, robots=(), side=None, entrances=None):
         self.buffer, self.clock, self.navigation = buffer, clock, navigation
         self.execution, self.target, self.stops = intent.execution, target, stops
         self.make_route, self.route = corridor_route, None
         self.robots = robots
+        # Robots turn at one point per warehouse, so the next one leaves its stop only when the previous one
+        # is inside the corridor. A robot that fails there keeps its entry.
+        self.side, self.entrances, self.entrance = side, entrances, None
         self.waiting = ''
         self.phase, self.leg, self.failure, self.interrupted = 'leaving', None, '', False
         self.pose_deadline = boottime() + 2.
@@ -65,6 +74,16 @@ class StationRoute:
             if 0 < ahead < length + LANE_MARGIN_M and abs(side) < LANE_HALF_WIDTH_M:
                 return True
         return False
+
+    def _take_entrance(self, pose):
+        """Reserve the turning point before the corridor; a move within one warehouse needs none."""
+        side = self.side(pose['x']) if self.side else None
+        if side is None or side == self.side(self.target['x']):
+            return True
+        if self.entrances.setdefault(side, self.navigation.robot) != self.navigation.robot:
+            return False
+        self.entrance = side
+        return True
 
     def _exit_goal(self, pose):
         for _, stop in self.stops:
@@ -122,6 +141,8 @@ class StationRoute:
                     self.phase = 'routing'
                 elif self._lane_blocked(pose, math.hypot(goal['x'] - pose['x'], goal['y'] - pose['y'])):
                     self.waiting = 'EXIT_LANE_OCCUPIED'
+                elif not self._take_entrance(pose):
+                    self.waiting = 'ENTRANCE_OCCUPIED'
                 else:
                     self.waiting = ''
                     self._submit(STATION_EXIT_SUFFIX, goal, 'leave')
@@ -131,6 +152,9 @@ class StationRoute:
             if self.route is None:
                 self.route = self.make_route()
             progress = 'ready' if self.route is None else self.route.advance()
+            if self.entrance and (self.route is None or self.route.entered):
+                self.entrances.pop(self.entrance)
+                self.entrance = None
             if progress == 'failed':
                 return self._fail(self.route.failure or 'D3_ROUTE_FAILED')
             if progress == 'ready':
@@ -141,10 +165,7 @@ class StationRoute:
                     self.phase = 'ready'
                     return self.phase
                 self.phase = 'aligning'
-                self._submit(STATION_ALIGN_SUFFIX, dict(
-                    x=self.target['x'] - ALIGN_DISTANCE_M * math.cos(self.target['yaw']),
-                    y=self.target['y'] - ALIGN_DISTANCE_M * math.sin(self.target['yaw']),
-                    yaw=self.target['yaw']), 'destination')
+                self._submit(STATION_ALIGN_SUFFIX, align_pose(self.target), 'destination')
         return self.phase
 
     def abort(self, reason):

@@ -10,6 +10,9 @@
     <transport_descriptor>
       <transport_id>ax_loopback_udp</transport_id>
       <type>UDPv4</type>
+      <!-- With the 212 KB kernel default, four robots lost discovery packets and later a service response. -->
+      <sendBufferSize>1048576</sendBufferSize>
+      <receiveBufferSize>4194304</receiveBufferSize>
       <maxInitialPeersRange>200</maxInitialPeersRange>
       <interfaceWhiteList>
         <address>127.0.0.1</address>

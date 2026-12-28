@@ -4,10 +4,14 @@
   <BehaviorTree ID="DestinationWait">
     <Sequence>
       <WaitingApproachPose goal="{goal}" approach="{approach}"/>
-      <SubTree ID="DriveToWait" _autoremap="true" goal="{approach}" path="{approach_path}"
-               goal_checker="wait_goal_checker" progress_checker="progress_checker"
-               follow_error="{approach_follow_error}"/>
-      <Script code="initial_follow_error := 0"/>
+      <Script code="approach_follow_error := 0; initial_follow_error := 0"/>
+      <Fallback>
+        <SubTree ID="DriveToWait" _autoremap="true" goal="{approach}" path="{approach_path}"
+                 goal_checker="wait_goal_checker" progress_checker="progress_checker"
+                 follow_error="{approach_follow_error}"/>
+        <!-- A robot can stand on the edge of this tolerance. The leg after it is checked at the goal itself. -->
+        <ScriptCondition code="approach_follow_error == 105"/>
+      </Fallback>
       <Fallback>
         <SubTree ID="DriveToWait" _autoremap="true" path="{initial_path}"
                  goal_checker="destination_goal_checker" progress_checker="wait_correction_progress"
