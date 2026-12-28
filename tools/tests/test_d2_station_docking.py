@@ -1,4 +1,5 @@
 """Straight entry and exit legs of a work station, without ROS transport."""
+import json
 import math
 from pathlib import Path
 import sys
@@ -12,7 +13,7 @@ sys.path[:0] = [str(ROOT / 'src/ax_fleet_manager'), str(ROOT / 'src/ax_corridor_
 from builtin_interfaces.msg import Time as Stamp
 from rclpy.time import Time
 
-from ax_fleet_manager.station_docking import ALIGN_DISTANCE_M, StationRoute, lined_up
+from ax_fleet_manager.station_docking import ALIGN_DISTANCE_M, StationRoute, align_pose, lined_up
 
 STOP = dict(x=14.4, y=0., yaw=0.)
 SOURCE = dict(x=-3.15, y=-3.6, yaw=0.)
@@ -132,6 +133,22 @@ def test_exit_waits_until_the_lane_ahead_is_free():
     assert route.advance() == 'leaving' and route.waiting == 'EXIT_LANE_OCCUPIED' and not navigation.goals
     ahead.update(x=12.)
     assert route.advance() == 'leaving' and len(navigation.goals) == 1
+
+
+def test_line_up_point_keeps_a_robot_at_a_facing_stop_out_of_the_turning_limit():
+    """In w47 AX_2 could not turn at 2.1 m, because the robot at the facing stop was 0.99 m ahead of it."""
+    catalog = json.loads((ROOT / 'src/ax_fleet_manager/config/dev_live.json').read_text(encoding='utf-8'))
+    stations = {name: info['stop_poses'] for name, info in catalog['catalog']['locations'].items()
+                if name.startswith('station_')}
+    stops = [item for stop_poses in stations.values() for item in stop_poses.items()]
+    farther = set()
+    for name, stop_poses in stations.items():
+        for role, stop in stop_poses.items():
+            start = align_pose(stop, stops)
+            assert lined_up(start, stop)
+            if math.dist((start['x'], start['y']), (stop['x'], stop['y'])) > ALIGN_DISTANCE_M + .1:
+                farther.add((name, role))
+    assert farther == {('station_src', 'TRANSPORTER'), ('station_src_b', 'TRANSPORTER')}
 
 
 def test_partners_that_move_within_one_warehouse_go_one_after_the_other():

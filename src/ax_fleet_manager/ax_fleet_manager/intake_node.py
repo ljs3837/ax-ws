@@ -183,8 +183,7 @@ class ReceiptIntakeDevNode(Node):
         self.events = self.create_publisher(ReceiptEvent, names['event_topic'], EVENT_QOS)
         self.inventory = self.create_publisher(InventorySnapshot, names['inventory_topic'],
                                                STATE_QOS)
-        self.create_subscription(ReceiptObservation, names['observation_topic'],
-                                 self._on_observation, EVENT_QOS)
+        self.observation_topic, self.observations = names['observation_topic'], None
         self.create_service(RegisterTask, names['register_service'], self._on_register)
 
         self.last_revision = None
@@ -193,9 +192,8 @@ class ReceiptIntakeDevNode(Node):
         # 시계가 유효하지 않아(ROS 시각 0, use_sim_time에서 /clock 수신 전) 건너뛴 재고 발행 횟수
         self.skipped_invalid_clock = 0
         # 재고 1 Hz 재발행은 STEADY 시계로 잰다(use_sim_time이어도, 시계 역행에 흔들리지 않게). stamp는 ROS 시간
-        self._publish_inventory()
-        self.create_timer(period, self._publish_inventory,
-                          clock=Clock(clock_type=ClockType.STEADY_TIME))
+        self._tick()
+        self.create_timer(period, self._tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
 
         self.get_logger().info(
             f'D2 개발 입고 노드 시작: {resolved} session={self.session_id} '
@@ -205,6 +203,14 @@ class ReceiptIntakeDevNode(Node):
     def _intake_clock(self):
         now = self.get_clock().now().nanoseconds * 1e-9
         return gm.ClockSnapshot(time.clock_gettime(time.CLOCK_BOOTTIME), now, now > 0.)
+
+    # 시각이 유효해진 뒤에 관측을 구독한다. 발행자는 구독자가 생긴 뒤 세 번만 보내므로,
+    # /clock을 받기 전에 구독하면 세 번 모두 TIME_INVALID로 거부되고 입고가 사라진다(w41).
+    def _tick(self):
+        if self.observations is None and self.runtime.clock().time_valid:
+            self.observations = self.create_subscription(
+                ReceiptObservation, self.observation_topic, self._on_observation, EVENT_QOS)
+        self._publish_inventory()
 
     # 입고 관측 접수 → 입고 사건 발행 → 재고 바뀌면 바로 발행
     def _on_observation(self, msg):

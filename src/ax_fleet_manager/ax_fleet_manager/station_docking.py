@@ -9,6 +9,9 @@ from .execution_ids import STATION_ALIGN_SUFFIX, STATION_EXIT_SUFFIX
 # Neither robot can turn between its neighbour and the shelf, and B4 forbids turning while anything is
 # within 1.0 m of a lidar. These distances keep the shelf and the partner outside that range in a turn.
 ALIGN_DISTANCE_M = 2.1
+# A robot docked at a stop that faces this one was 0.99 m in front of the lidar at 2.1 m (w47).
+FACING_ALIGN_DISTANCE_M = 2.3
+FACING_STOP_RANGE_M = 2.4
 EXIT_DISTANCE_M = 2.25
 LANE_HALF_WIDTH_M = 1.0
 LANE_MARGIN_M = 1.7
@@ -25,16 +28,23 @@ def relative(pose, target):
     return dx * c + dy * s, dy * c - dx * s, math.remainder(target['yaw'] - pose['yaw'], 2 * math.pi)
 
 
-def align_pose(target):
-    """Where the straight line into a stop begins."""
-    return dict(x=target['x'] - ALIGN_DISTANCE_M * math.cos(target['yaw']),
-                y=target['y'] - ALIGN_DISTANCE_M * math.sin(target['yaw']), yaw=target['yaw'])
+def align_pose(target, stops=()):
+    """Where the straight line into a stop begins. It is farther back when a facing stop is close."""
+    def back(distance):
+        return dict(x=target['x'] - distance * math.cos(target['yaw']),
+                    y=target['y'] - distance * math.sin(target['yaw']), yaw=target['yaw'])
+
+    near = back(ALIGN_DISTANCE_M)
+    facing = any(math.cos(stop['yaw'] - target['yaw']) < 0
+                 and math.hypot(stop['x'] - near['x'], stop['y'] - near['y']) < FACING_STOP_RANGE_M
+                 for _, stop in stops)
+    return back(FACING_ALIGN_DISTANCE_M) if facing else near
 
 
 def lined_up(pose, target):
     """The direct segment can be driven from here without another manoeuvre."""
     ahead, side, angle = relative(pose, target)
-    return -.05 < ahead <= ALIGN_DISTANCE_M + .1 and abs(side) < .06 and abs(angle) < .05
+    return -.05 < ahead <= FACING_ALIGN_DISTANCE_M + .1 and abs(side) < .06 and abs(angle) < .05
 
 
 class StationRoute:
@@ -195,12 +205,12 @@ class StationRoute:
                     self.phase = 'ready'
                     return self.phase
                 # Partners that move to another stop in one warehouse start side by side. The one in front goes first.
-                if self.route is None and (pose is None or self._path_blocked(pose, align_pose(self.target))):
+                if self.route is None and (pose is None or self._path_blocked(pose, align_pose(self.target, self.stops))):
                     self.waiting = 'ALIGN_PATH_OCCUPIED'
                     return self.phase
                 self.waiting = ''
                 self.phase = 'aligning'
-                self._submit(STATION_ALIGN_SUFFIX, align_pose(self.target), 'destination')
+                self._submit(STATION_ALIGN_SUFFIX, align_pose(self.target, self.stops), 'destination')
         return self.phase
 
     def abort(self, reason):

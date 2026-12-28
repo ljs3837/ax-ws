@@ -127,7 +127,7 @@ class D1NavigationPort:
 
             stops = [(role, stop) for info in self.catalog.locations.values() if self._side_by_side(info)
                      for role, stop in info['stop_poses'].items()]
-            lane = align_pose(pose)
+            lane = align_pose(pose, stops)
             return StationRoute(self.corridor_router.buffer, self.corridor_router.node.get_clock(), client, intent,
                                 pose, stops, lambda: self.corridor_router.prepare(client, intent, pose, lane),
                                 robots=tuple(self.clients), side=self.corridor_router.side,

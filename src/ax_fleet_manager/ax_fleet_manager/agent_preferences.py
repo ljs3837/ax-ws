@@ -24,6 +24,11 @@ class AgentPreferences:
         self.plans = OrderedDict()
         self.plan_decisions = OrderedDict()
 
+    def received(self):
+        """Show which agent input never arrived (diagnostics only)."""
+        return dict(snapshot='snapshot' in self.state, receivers='receivers' in self.state,
+                    plans=len(self.plans), plan_decisions=len(self.plan_decisions))
+
     def observe(self, kind, message, now):
         meta = message.meta
         if meta.source_id != self.source or meta.source_session_id in self.retired[kind]:

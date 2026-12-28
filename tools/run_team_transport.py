@@ -301,7 +301,10 @@ def prepare_intake(output, box_count, pair_count):
 
 
 def start_agents(output, robots, store, process, model, runtime):
-    """Run the real E1 with a loopback model and the authenticated D4 that judges its plans."""
+    """Run the real E1 with a loopback model and the authenticated D4 that judges its plans.
+
+    Return a function that starts E1 and D4 again and keeps the model.
+    """
     from ax_fleet_manager.dev_fixtures import standard_plan_dicts
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(('127.0.0.1', 0))
@@ -317,17 +320,21 @@ def start_agents(output, robots, store, process, model, runtime):
         process(label, 'env', f'ROS_SECURITY_ENCLAVE_OVERRIDE={enclave}', 'ros2', 'run', package, executable,
                 '--ros-args', '--enclave', enclave, '--params-file', str(file), *remaps)
 
-    start('d4_agent', 'ax_d4', 'd4_team_advisory', '/ax/team_sim/d4', dict(
-        robot_ids=list(robots), tasks_topic=TASK_TOPIC, agent_mode='assisted',
-        database=str(output / 'advisory.sqlite'), d3_store=str(output / 'd3.sqlite'), d2_store=str(store)))
-    start('e1', 'ax_e1', 'central_planner', '/ax/team_sim/central', dict(
-        registered_transfer_steps_json=json.dumps(standard_plan_dicts()), topics_profile='development',
-        d4_source_id='d4_team_advisory', model_id=model.name, inference_timeout_s=2.0,
-        inference_argv_json=json.dumps([sys.executable, str(ROOT / 'src/ax_e1/local_transfer_order.py'),
-                                        '--port', str(port)])),
-        *(value for suffix in ('snapshot', 'receive_state', 'decision', 'agent_central/plan',
-                               'agent_central/reasoning_state')
-          for value in ('-r', f'/ax/fleet/agent/{suffix}:={agent}/{suffix}')))
+    def start_both():
+        start('d4_agent', 'ax_d4', 'd4_team_advisory', '/ax/team_sim/d4', dict(
+            robot_ids=list(robots), tasks_topic=TASK_TOPIC, agent_mode='assisted',
+            database=str(output / 'advisory.sqlite'), d3_store=str(output / 'd3.sqlite'), d2_store=str(store)))
+        start('e1', 'ax_e1', 'central_planner', '/ax/team_sim/central', dict(
+            registered_transfer_steps_json=json.dumps(standard_plan_dicts()), topics_profile='development',
+            d4_source_id='d4_team_advisory', model_id=model.name, inference_timeout_s=2.0,
+            inference_argv_json=json.dumps([sys.executable, str(ROOT / 'src/ax_e1/local_transfer_order.py'),
+                                            '--port', str(port)])),
+            *(value for suffix in ('snapshot', 'receive_state', 'decision', 'agent_central/plan',
+                                   'agent_central/reasoning_state')
+              for value in ('-r', f'/ax/fleet/agent/{suffix}:={agent}/{suffix}')))
+
+    start_both()
+    return start_both
 
 
 STAGGERED_START = '''#!/bin/bash
@@ -558,7 +565,7 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse
         prefix = '--launch-prefix', str(stagger)
 
     def process(label, *command):
-        stream = stack.enter_context((output / f'{label}.log').open('w'))
+        stream = stack.enter_context((output / f'{label}.log').open('a' if label in ('e1', 'd4_agent') else 'w'))
         if prefix and label not in ('gazebo', 'model'):
             command = prefix[1], *command
         runner = subprocess.Popen(command, stdout=stream, stderr=stream, start_new_session=True)
@@ -765,23 +772,11 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse
                 state.remove_pending_request(pending)
         else:
             raise RuntimeError(f'{robot} Nav2 lifecycle did not answer status')
-        def manage(command, label):
-            request = life.call_async(ManageLifecycleNodes.Request(command=command))
-            wait(label, request.done, 70)
-            if not request.result().success:
-                raise RuntimeError(f'{label}: refused')
-
-        for attempt in range(4):
-            manage(ManageLifecycleNodes.Request.STARTUP, f'{robot} Nav2 lifecycle active')
-            try:
-                wait_for_static_costmap(node, f'/ax/{robot}', wait, 20 if attempt == 3 else 7)
-                break
-            except TimeoutError:
-                if attempt == 3:
-                    raise
-                # With SROS 2 a costmap can miss the only publication of the latched map and never get it.
-                # A reset makes a new subscription. The robot has no goal yet.
-                manage(ManageLifecycleNodes.Request.RESET, f'{robot} Nav2 reset because its map is missing')
+        request = life.call_async(ManageLifecycleNodes.Request(command=0))
+        wait(f'{robot} Nav2 lifecycle active', request.done, 70)
+        if not request.result().success:
+            raise RuntimeError(f'{robot} Nav2 activation failed')
+        wait_for_static_costmap(node, f'/ax/{robot}', wait)
 
     def lookup(frame, child):
         try:
@@ -886,14 +881,27 @@ def run(output, report, stack, pair_count=1, distance=TRANSPORT_SHIFT, warehouse
         del processes['receipt']
         stop_group(receipt)
         if agent:
-            start_agents(output, robots, store, process, *agent)
+            restart_agents = start_agents(output, robots, store, process, *agent)
 
             def ordered():
                 with sqlite3.connect(store.as_uri() + '?mode=ro', uri=True) as db:
                     desk.update(db, poses)
                 return desk.order is not None
 
-            wait('D2 recorded the order chosen by E1 and approved by D4', ordered, 90)
+            for attempt in range(3):
+                try:
+                    wait('D2 recorded the order chosen by E1 and approved by D4', ordered, 90 if attempt == 2 else 30)
+                    break
+                except TimeoutError:
+                    if attempt == 2:
+                        raise
+                    # In w40 D4 approved every plan and D2 recorded none. The robots stand still until the order
+                    # is recorded, so both agents can join again as new participants.
+                    report['stages'].append('E1 and D4 started again because D2 has no order')
+                    print(report['stages'][-1], flush=True)
+                    for label in ('e1', 'd4_agent'):
+                        stop_group(processes.pop(label))
+                    restart_agents()
             report['agent_order'] = desk.order
     else:
         wait('D2 admitted the physical transport fixture', d2_admitted, 45)

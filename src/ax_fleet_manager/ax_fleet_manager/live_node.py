@@ -1255,6 +1255,7 @@ class LiveDevNode(Node):
             'docked_inputs_waiting': dict(self.docked_waiting),
             'intake_waiting_for_source_surface': sorted(self.intake_pick_waiting),
             'accepted_central_plan': self.agent_plan_result,
+            'agent_inputs': None if self.agent_preferences is None else self.agent_preferences.received(),
             'd4_holds_configured': self.hold_input is not None,
             'd4_holds_fresh': (self.hold_input is not None
                                and self.hold_input.current(self._engine_clock()) is not None),

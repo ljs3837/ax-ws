@@ -110,3 +110,25 @@ def test_session_renewal_only_on_sim_time(tmp_path, which, use_sim_time, expecte
         name = '_publish_inventory'
 
     assert renewals_after_regression(factory, params, name, use_sim_time) == expected
+
+
+# 시각을 받기 전에는 관측을 구독하지 않는다. 발행자는 구독자가 생긴 뒤 세 번만 보낸다(w41)
+def test_intake_subscribes_to_observations_once_time_is_valid(tmp_path):
+    from ax_fleet_manager.intake_node import ReceiptIntakeDevNode
+    from rclpy.time import Time
+
+    rclpy.init(args=['--ros-args', '-p', f'store_path:={tmp_path / "d2.sqlite"}', '-p', 'use_sim_time:=true'])
+    try:
+        node = ReceiptIntakeDevNode()
+        assert node.observations is None
+        node._tick()
+        assert node.observations is None
+        node.get_clock().set_ros_time_override(Time(seconds=200))
+        node._tick()
+        first = node.observations
+        assert first is not None
+        node._tick()
+        assert node.observations is first
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()

@@ -597,7 +597,7 @@ def check_wait_plan(node, ros_base, x, y, wait, report, position_tolerance):
         client.destroy()
 
 
-def wait_for_static_costmap(node, ros_base, wait, seconds=20):
+def wait_for_static_costmap(node, ros_base, wait):
     """Nav2 can activate before its global costmap has loaded the static map."""
     received = {}
     qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -618,7 +618,7 @@ def wait_for_static_costmap(node, ros_base, wait, seconds=20):
     costmap = node.create_subscription(OccupancyGrid, ros_base + '/global_costmap/costmap',
                                        lambda msg: geometry(msg, 'costmap'), qos)
     try:
-        wait('Nav2 global costmap loaded its static map', same_geometry, seconds)
+        wait('Nav2 global costmap loaded its static map', same_geometry, 20)
     finally:
         node.destroy_subscription(costmap)
         node.destroy_subscription(source)
